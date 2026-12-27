@@ -1,0 +1,4 @@
+Repository: https://github.com/Chlumsky/msdfgen
+Commit: ec84cd53590bb114c5a7fa4fe7be5adafec6276a
+License: MIT
+Vendored: msdfgen.h, core/*, msdfgen-config.h (clean source-only; stripped ext/, skia, cmake, tests, .git)

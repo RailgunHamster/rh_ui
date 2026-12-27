@@ -1,0 +1,31 @@
+[package]
+name = "rh_ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+dev-tools = ["taffy/std", "taffy/detailed_layout_info"]
+
+[dependencies]
+rh_ui_frame.workspace = true
+rh_text.workspace = true
+arrayvec = { version = "0.7.9", default-features = false }
+bytemuck.workspace = true
+half = "2.7"
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
+parking_lot = "0.12"
+proc-macro2 = "1"
+serde.workspace = true
+serde_json.workspace = true
+smallvec = { version = "1", features = ["const_generics", "serde"] }
+syn = { version = "2", features = ["full"] }
+taffy = { version = "0.7.7", default-features = false, features = ["alloc", "block_layout", "content_size", "flexbox", "grid", "taffy_tree"] }
+unicode-segmentation = "1.13"
+uuid = { version = "1", features = ["serde", "v5"] }
+web-time = "1.1"
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
+intl-memoizer = "0.5"
+time = { version = "0.3", default-features = false, features = ["parsing"] }
+unic-langid = "0.9"

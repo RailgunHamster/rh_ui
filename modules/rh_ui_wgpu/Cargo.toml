@@ -1,0 +1,25 @@
+[package]
+name = "rh_ui_wgpu"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["platform", "runtime"]
+runtime = ["dep:rh_ui", "dep:rh_text"]
+platform = ["dx12", "vulkan", "metal", "gles", "webgpu"]
+dx12 = ["wgpu/dx12"]
+vulkan = ["wgpu/vulkan"]
+metal = ["wgpu/metal"]
+gles = ["wgpu/gles"]
+webgpu = ["wgpu/webgpu"]
+
+[dependencies]
+rh_ui_frame.workspace = true
+rh_ui = { workspace = true, optional = true }
+rh_text = { workspace = true, optional = true }
+bytemuck.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+pollster = "0.4"
