@@ -541,7 +541,7 @@ impl ContextMenuMetrics {
         let text_item_h = snap_dp_to_physical_px(font_size + pad_y_px / s, s);
         let icon_item_h = icon_size.max(text_item_h);
         let sep_content_h = snap_stroke_dp(2.0, s);
-        let check_box_size = snap_dp_to_physical_px(13.6, s);
+        let check_box_size = snap_dp_to_physical_px(14.0, s);
         Self {
             dpi_scale: s,
             font_size,
@@ -557,6 +557,64 @@ impl ContextMenuMetrics {
             sep_content_h,
             check_box_size,
         }
+    }
+
+    // Split the inter-row gap and the content independently. For odd
+    // pixel counts the extra pixel always belongs below the icon.
+    pub(crate) fn icon_inset_y(&self, row_height: f32, icon_height: f32) -> f32 {
+        let s = self.dpi_scale;
+        let gap = (self.v_sep * s).round();
+        let content = (row_height * s).round() - gap;
+        let extra = (content - (icon_height * s).round()).max(0.0);
+        ((gap * 0.5).floor() + (extra * 0.5).floor()) / s
+    }
+}
+
+// Wire-only layout data, indexed by row path so duplicate and absent
+// command IDs are supported without changing public item literals.
+#[derive(Default)]
+pub(crate) struct MenuIndent {
+    pub depth: u8,
+    pub children: Vec<Self>,
+}
+
+#[derive(Default)]
+pub(crate) struct MenuIndents {
+    rows: Vec<MenuIndent>,
+    path: Vec<usize>,
+}
+
+impl MenuIndents {
+    pub fn new(rows: Vec<MenuIndent>) -> Self {
+        Self {
+            rows,
+            path: Vec::new(),
+        }
+    }
+
+    pub fn level(&self, level: usize) -> &[MenuIndent] {
+        let mut rows = self.rows.as_slice();
+        for &index in self.path.iter().take(level) {
+            let Some(row) = rows.get(index) else {
+                return &[];
+            };
+            rows = &row.children;
+        }
+        rows
+    }
+
+    fn enter(&mut self, level: usize, index: usize) -> &[MenuIndent] {
+        self.path.truncate(level);
+        self.path.push(index);
+        self.level(level + 1)
+    }
+}
+
+impl MenuIndent {
+    pub fn offset(rows: &[Self], index: usize, scale: f32) -> f32 {
+        // Indent steps are physical pixels in the menu wire format.
+        rows.get(index)
+            .map_or(0.0, |r| f32::from(r.depth) * 10.0 / scale)
     }
 }
 
@@ -646,6 +704,33 @@ impl OpenContextMenuState {
         viewport_h: f32,
         dpi_scale: f32,
         open_submenu_path: &[String],
+        measure_text: F,
+    ) -> Self
+    where
+        F: FnMut(&str, f32) -> f32,
+    {
+        Self::from_indented_items(
+            anchor_pos,
+            target_node_id,
+            items,
+            viewport_w,
+            viewport_h,
+            dpi_scale,
+            open_submenu_path,
+            &mut MenuIndents::default(),
+            measure_text,
+        )
+    }
+
+    pub(crate) fn from_indented_items<F>(
+        anchor_pos: [f32; 2],
+        target_node_id: Option<String>,
+        items: Vec<ContextMenuItem>,
+        viewport_w: f32,
+        viewport_h: f32,
+        dpi_scale: f32,
+        open_submenu_path: &[String],
+        indents: &mut MenuIndents,
         mut measure_text: F,
     ) -> Self
     where
@@ -659,6 +744,7 @@ impl OpenContextMenuState {
             viewport_w,
             viewport_h,
             dpi_scale,
+            indents.level(0),
             &mut measure_text,
         );
         let mut levels = vec![root];
@@ -696,6 +782,7 @@ impl OpenContextMenuState {
                 viewport_w,
                 viewport_h,
                 dpi_scale,
+                indents.enter(levels.len() - 1, ii),
                 &mut measure_text,
             );
             levels.push(sub);
@@ -716,6 +803,7 @@ impl OpenContextMenuState {
         viewport_w: f32,
         viewport_h: f32,
         dpi_scale: f32,
+        rows: &[MenuIndent],
     ) -> OpenContextMenuLevel {
         Self::layout_level_with_measure(
             anchor_x,
@@ -725,6 +813,7 @@ impl OpenContextMenuState {
             viewport_w,
             viewport_h,
             dpi_scale,
+            rows,
             &mut |s, sz| s.chars().count() as f32 * sz * 0.54,
         )
     }
@@ -737,6 +826,7 @@ impl OpenContextMenuState {
         viewport_w: f32,
         viewport_h: f32,
         dpi_scale: f32,
+        rows: &[MenuIndent],
         measure_text: &mut F,
     ) -> OpenContextMenuLevel
     where
@@ -754,7 +844,7 @@ impl OpenContextMenuState {
         let mut gutter_compact = true;
         let mut total_h = m.popup_margin * 2.0;
         let mut item_heights = Vec::with_capacity(items.len());
-        for it in &items {
+        for (index, it) in items.iter().enumerate() {
             let content_h = if it.separator {
                 m.sep_content_h
             } else {
@@ -773,7 +863,8 @@ impl OpenContextMenuState {
                         gutter_compact = false;
                     }
                 }
-                let mut body_w = measure_text(&it.label, m.font_size);
+                let mut body_w = MenuIndent::offset(rows, index, m.dpi_scale)
+                    + measure_text(&it.label, m.font_size);
                 if !it.submenu.is_empty() {
                     body_w += m.icon_size;
                 }
@@ -860,6 +951,17 @@ impl OpenContextMenuState {
     }
 
     pub fn update_hover(&mut self, px: f32, py: f32, viewport_w: f32, viewport_h: f32) {
+        self.update_indented_hover(px, py, viewport_w, viewport_h, &mut MenuIndents::default());
+    }
+
+    pub(crate) fn update_indented_hover(
+        &mut self,
+        px: f32,
+        py: f32,
+        viewport_w: f32,
+        viewport_h: f32,
+        indents: &mut MenuIndents,
+    ) {
         let mut matched_level: Option<(usize, usize)> = None;
         for (li, lvl) in self.levels.iter().enumerate().rev() {
             if px >= lvl.rect[0]
@@ -895,6 +997,7 @@ impl OpenContextMenuState {
                 viewport_w,
                 viewport_h,
                 self.dpi_scale,
+                indents.enter(li, ii),
             );
             self.levels.push(sub);
         }

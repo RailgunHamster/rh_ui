@@ -1568,3 +1568,297 @@ fn shared_guide_hit_rect_and_text_survive_replacement() {
         before
     );
 }
+
+fn bottom_edge_menu() -> UniversalUiRuntime {
+    let mut ui = UniversalUiRuntime::new(800.0, 640.0);
+    ui.dpi_scale = 1.0;
+    ui.open_context_menu(
+        96.0,
+        610.0,
+        None,
+        serde_json::from_str(
+            r#"[{"id":"parent","label":"More","submenu":[
+            {"id":"leaf","label":"Details","command":"show.details"}
+        ]}]"#,
+        )
+        .unwrap(),
+    );
+    let popup = ui.open_context_menu.as_ref().unwrap();
+    assert_eq!(popup.hit_test_item(96.0, 610.0).unwrap().id, "parent");
+    ui
+}
+
+#[test]
+fn opening_release_does_not_hover_a_clamped_submenu() {
+    let mut ui = bottom_edge_menu();
+    for x in [96.0, 96.0, 96.125] {
+        ui.update_hover(x, 610.0);
+        assert_eq!(ui.open_context_menu.as_ref().unwrap().levels.len(), 1);
+    }
+    ui.update_hover(98.0, 610.0);
+    assert_eq!(ui.open_context_menu.as_ref().unwrap().levels.len(), 2);
+    ui.update_hover(96.0, 610.0);
+    assert_eq!(
+        ui.open_context_menu.as_ref().unwrap().levels[0].hovered_index,
+        Some(0)
+    );
+}
+
+#[test]
+fn direct_click_opens_the_parent_and_only_the_leaf_dispatches() {
+    let mut ui = bottom_edge_menu();
+    let hit = ui.hit_test_click(96.0, 610.0);
+    assert!(hit.blocked_3d_scene);
+    assert_eq!(hit.hit_element_id.as_deref(), Some("parent"));
+    assert!(hit.dispatched_command.is_none());
+    let [x, y, w, h] = ui.open_context_menu.as_ref().unwrap().levels[1].item_rects[0];
+    let leaf = ui.hit_test_click(x + w * 0.5, y + h * 0.5);
+    assert!(leaf.blocked_3d_scene);
+    assert_eq!(leaf.hit_element_id.as_deref(), Some("leaf"));
+    assert_eq!(leaf.dispatched_command.as_deref(), Some("show.details"));
+    assert!(ui.open_context_menu.is_none());
+}
+
+#[test]
+fn a_scrollbar_outside_its_parent_cannot_capture_an_adjacent_button() {
+    let mut ui = UniversalUiRuntime::new(400.0, 240.0);
+    ui.hot_reload_rhui(r#"
+        <Panel style="width:400px; height:240px;">
+          <Button id="next" @click="tab.next" style="position:absolute; left:248px; top:144px; width:32px; height:40px;">Next</Button>
+        </Panel>"#).unwrap();
+    ui.build_frame(0.016);
+    let mut frame = UiRenderPacket::default();
+    ui.emit_scrollbars_for_node(
+        "list",
+        [10.0, 10.0, 260.0, 180.0],
+        260.0,
+        360.0,
+        [4.0, 4.0, 188.0, 200.0],
+        &Mat4::IDENTITY,
+        UiStencilState::default(),
+        &mut frame,
+    );
+    assert_eq!(
+        ui.set_pointer_down(264.0, 164.0, true).as_deref(),
+        Some("next")
+    );
+    assert_eq!(
+        ui.scroll_offsets.get("list").copied().unwrap_or_default(),
+        0.0
+    );
+    assert_eq!(
+        ui.hit_test_click(264.0, 164.0)
+            .dispatched_command
+            .as_deref(),
+        Some("tab.next")
+    );
+}
+
+#[test]
+fn scrollbar_and_thumb_padding_respect_the_visible_track_on_both_axes() {
+    let mut ui = UniversalUiRuntime::new(320.0, 200.0);
+    let mut frame = UiRenderPacket::default();
+    let rect = [0.0, 0.0, 140.0, 100.0];
+    ui.emit_scrollbars_for_node(
+        "both",
+        rect,
+        280.0,
+        200.0,
+        [0.0, 0.0, 134.0, 95.0],
+        &Mat4::IDENTITY,
+        UiStencilState::default(),
+        &mut frame,
+    );
+    for (vertical, x, y, edge_x, edge_y, end_x, end_y) in [
+        (true, 132.0, 20.0, 134.0, 20.0, 132.0, 88.0),
+        (false, 40.0, 93.0, 40.0, 95.0, 85.0, 93.0),
+    ] {
+        let track = ui
+            .scrollbar_hits
+            .iter()
+            .find(|s| s.vertical == vertical)
+            .unwrap();
+        assert!(track.contains_point(x, y) && track.contains_thumb(x, y));
+        assert!(!track.contains_point(edge_x, edge_y) && !track.contains_thumb(edge_x, edge_y));
+        assert!(track.contains_point(end_x, end_y) && !track.contains_thumb(end_x, end_y));
+    }
+    ui.emit_scrollbars_for_node(
+        "hidden",
+        rect,
+        140.0,
+        200.0,
+        [0.0, 0.0, 130.0, 100.0],
+        &Mat4::IDENTITY,
+        UiStencilState::default(),
+        &mut frame,
+    );
+    assert!(!ui.scrollbar_hits.iter().any(|s| s.node_id == "hidden"
+        && (s.contains_point(129.0, 30.0) || s.contains_thumb(129.0, 30.0))));
+}
+
+#[test]
+fn nested_popup_is_revealed_on_mount_without_overriding_later_scroll() {
+    let mut ui = UniversalUiRuntime::new(320.0, 260.0);
+    let panel = |child: &str| {
+        format!(
+            r#"
+        <Panel id="list" style="width:240px; height:120px; overflow:scroll; flex-direction:column;">
+          <Panel style="height:60px; flex-shrink:0;"/>
+          <Panel style="height:240px; flex-shrink:0; flex-direction:column;">
+            <Panel style="height:40px; flex-shrink:0;"/>
+            {child}
+          </Panel>
+        </Panel>"#
+        )
+    };
+    let open =
+        panel(r#"<Panel id="popup" reveal-on-mount="true" style="height:80px; flex-shrink:0;"/>"#);
+    for _ in 0..2 {
+        ui.hot_reload_rhui(&panel("")).unwrap();
+        ui.build_frame(0.016);
+        ui.hot_reload_rhui(&open).unwrap();
+        let frame = ui.build_frame(0.016);
+        let popup = frame.nodes.iter().find(|n| n.id == "popup").unwrap().rect;
+        let list = frame.nodes.iter().find(|n| n.id == "list").unwrap().rect;
+        assert!((popup[3] - 80.0).abs() < 0.01);
+        assert!(
+            (popup[1] + popup[3] - list[1] - list[3]).abs() < 0.01,
+            "{popup:?} vs {list:?}"
+        );
+        ui.set_scroll("list", 0.0, 0.0);
+        let after = ui.build_frame(0.016);
+        let top = after.nodes.iter().find(|n| n.id == "popup").unwrap().rect[1];
+        assert!((top - list[1] - 100.0).abs() < 0.01);
+    }
+}
+
+fn show_wire_menu(ui: &mut UniversalUiRuntime, payload: serde_json::Value) -> UiRenderPacket {
+    ui.view_model
+        .set_string("__rh.context_menu_json", payload.to_string());
+    ui.sync_vm_input_channels();
+    let mut frame = UiRenderPacket::default();
+    ui.emit_context_menu_popover(&mut frame);
+    frame
+}
+
+#[test]
+fn menu_icon_rows_split_physical_spacing_before_centering() {
+    let mut ui = UniversalUiRuntime::new(1600.0, 900.0);
+    for name in ["marker", "gd_ico_tree_arrow_down"] {
+        ui.register_dynamic_atlas_icon_rgba(name, 8, 8, &[255; 256])
+            .unwrap();
+    }
+    for (s, big, small) in [
+        (1.0, 4, 6),
+        (1.25, 5, 7),
+        (1.5, 5, 8),
+        (2.0, 7, 11),
+        (2.5, 9, 13),
+    ] {
+        ui.dpi_scale = s;
+        let frame = show_wire_menu(
+            &mut ui,
+            serde_json::json!({"x": 40.0*s,"items":[
+                {"label":"Full", "icon":"marker"}, {"label":"Small","icon":"gd_ico_tree_arrow_down"}
+            ]}),
+        );
+        let rows = &ui.open_context_menu.as_ref().unwrap().levels[0].item_rects;
+        assert_eq!(frame.atlas_quads.len(), 2);
+        for (i, expected) in [big, small].into_iter().enumerate() {
+            let top = (frame.atlas_quads[i].rect[1] - rows[i][1]) * s;
+            assert!(
+                (top - expected as f32).abs() < 0.001,
+                "scale {s}, icon {i}, top {top}, expected {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn menu_check_and_radio_share_the_centred_icon_slot() {
+    let mut ui = UniversalUiRuntime::new(1600.0, 900.0);
+    for s in [1.0, 1.25, 1.5, 2.0, 2.5] {
+        ui.dpi_scale = s;
+        let frame = show_wire_menu(
+            &mut ui,
+            serde_json::json!({"x": 40.0*s,"items":[
+                {"label":"Check","checkable":true},{"label":"Radio","checkable":true,"radio":true}
+            ]}),
+        );
+        let rows = &ui.open_context_menu.as_ref().unwrap().levels[0].item_rects;
+        let boxes: Vec<_> = frame
+            .sdf_instances
+            .iter()
+            .filter(|q| q.rect[2] == q.rect[3])
+            .collect();
+        assert_eq!(boxes.len(), 2);
+        let m = crate::editor_widgets::ContextMenuMetrics::for_dpi(s);
+        for (q, r) in boxes.iter().zip(rows) {
+            let [x, y, w, _] = q.rect;
+            let inset = ((16.0 * s).round() - (14.0 * s).round()) * 0.5;
+            let left = ((r[0] + m.margin_x) * s).round() + inset;
+            let top = (r[1] * s).round()
+                + (((r[3] * s).round() - (16.0 * s).round()) * 0.5).floor()
+                + inset;
+            assert!(
+                (w * s - (14.0 * s).round()).abs() < 0.001
+                    && (x * s - left).abs() < 0.001
+                    && (y * s - top).abs() < 0.001,
+                "scale {s}, rect {:?}, expected physical origin {left}, {top}",
+                q.rect
+            );
+        }
+    }
+}
+
+#[test]
+fn submenu_indentation_moves_only_content_and_is_scoped_to_each_row() {
+    let mut ui = UniversalUiRuntime::new(1600.0, 900.0);
+    ui.register_dynamic_atlas_icon_rgba("marker", 8, 8, &[255; 256])
+        .unwrap();
+    for s in [1.0, 1.25, 1.5, 2.0, 2.5] {
+        ui.dpi_scale = s;
+        for preopen in [false, true] {
+            let mut widths = Vec::new();
+            for depth in [0, 2, 0] {
+                let leaf = serde_json::json!({"id":"same","icon":"marker","label":"A deliberately wide menu entry for measuring content","command":"select"});
+                let mut nested = leaf.clone();
+                nested["indent"] = depth.into();
+                let path = if preopen { vec!["group"] } else { vec![] };
+                show_wire_menu(
+                    &mut ui,
+                    serde_json::json!({"x":20,"y":20,"openSubmenuPath":path,"items":[
+                        {"id":"group","label":"Group","submenu":[leaf,nested]}
+                    ]}),
+                );
+                if !preopen {
+                    let row = ui.open_context_menu.as_ref().unwrap().levels[0].item_rects[0];
+                    ui.update_hover(row[0] + 20.0, row[1] + row[3] * 0.5);
+                }
+                let mut frame = UiRenderPacket::default();
+                ui.emit_context_menu_popover(&mut frame);
+                let sub = &ui.open_context_menu.as_ref().unwrap().levels[1];
+                widths.push((sub.rect[2] * s).round() as i32);
+                let icons: Vec<_> = frame
+                    .atlas_quads
+                    .iter()
+                    .filter(|q| (q.rect[0] - sub.rect[0]) > 0.0)
+                    .collect();
+                assert_eq!(icons.len(), 2);
+                assert_eq!(
+                    ((icons[1].rect[0] - icons[0].rect[0]) * s).round() as i32,
+                    depth * 10
+                );
+                let [x, y, _, h] = sub.item_rects[1];
+                assert_eq!(
+                    ui.hit_test_click(x + 1.0, y + h * 0.5)
+                        .dispatched_command
+                        .as_deref(),
+                    Some("select")
+                );
+            }
+            assert_eq!(widths[1] - widths[0], 20);
+            assert_eq!(widths[2], widths[0]);
+        }
+    }
+}

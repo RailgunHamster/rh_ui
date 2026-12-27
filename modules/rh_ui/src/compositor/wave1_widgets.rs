@@ -11,7 +11,8 @@ use crate::code_editor::{CodeEditorState, CodeLanguage};
 use crate::color_ramp::ColorRampState;
 use crate::curve_editor::CurveEditorState;
 use crate::editor_widgets::{
-    ContextMenuItem, ContextMenuMetrics, OpenComboBoxState, OpenContextMenuState,
+    ContextMenuItem, ContextMenuMetrics, MenuIndent, MenuIndents, OpenComboBoxState,
+    OpenContextMenuState,
 };
 use crate::style::{
     normalize_dpi_scale, snap_dp_to_physical_px, snap_rect_dp, snap_size_rect_dp, snap_stroke_dp,
@@ -28,43 +29,63 @@ pub(super) struct ScrollbarHitEntry {
     pub max_scroll: f32,
     pub track_rect: [f32; 4],
     pub thumb_rect: [f32; 4],
+    // Same min/max bounds as the paint commands. Keep track and thumb
+    // dimensions intact for page-step and drag calculations.
+    clip: [f32; 4],
 }
 
 impl ScrollbarHitEntry {
     pub fn contains_point(&self, px: f32, py: f32) -> bool {
-        let r = self.track_rect;
-        if self.vertical {
-            // Keep vertical scrollbar hit box strictly inside its 14px right gutter so adjacent
-            // trailing icons (e.g. Outliner visibility toggle) remain cleanly clickable.
-            px >= r[0] - 2.5
-                && px <= r[0] + r[2] + 4.0
-                && py >= r[1] - 2.0
-                && py <= r[1] + r[3] + 2.0
-        } else {
-            px >= r[0] - 2.0
-                && px <= r[0] + r[2] + 2.0
-                && py >= r[1] - 2.5
-                && py <= r[1] + r[3] + 4.0
-        }
+        self.visible_hit(self.track_rect, px, py)
     }
 
     pub fn contains_thumb(&self, px: f32, py: f32) -> bool {
-        let r = self.thumb_rect;
-        if self.vertical {
-            px >= r[0] - 2.5
-                && px <= r[0] + r[2] + 4.0
-                && py >= r[1] - 2.0
-                && py <= r[1] + r[3] + 2.0
-        } else {
-            px >= r[0] - 2.0
-                && px <= r[0] + r[2] + 2.0
-                && py >= r[1] - 2.5
-                && py <= r[1] + r[3] + 4.0
+        self.visible_hit(self.thumb_rect, px, py)
+    }
+
+    fn visible_hit(&self, rect: [f32; 4], px: f32, py: f32) -> bool {
+        let [left, top, right, bottom] = self.clip;
+        if !(left <= px && px < right && top <= py && py < bottom) {
+            return false;
         }
+        let [x, y, width, height] = rect;
+        // Padding must not make an entirely clipped track or thumb clickable.
+        if x >= right || x + width <= left || y >= bottom || y + height <= top {
+            return false;
+        }
+        let [l, t, r, b] = if self.vertical {
+            [2.5, 2.0, 4.0, 2.0]
+        } else {
+            [2.0, 2.5, 2.0, 4.0]
+        };
+        px >= x - l && px <= x + width + r && py >= y - t && py <= y + height + b
+    }
+}
+#[derive(Deserialize)]
+struct WireMenuItem {
+    #[serde(default)]
+    indent: u8,
+    #[serde(default)]
+    submenu: Vec<Self>,
+    #[serde(flatten)]
+    item: ContextMenuItem,
+}
+
+impl WireMenuItem {
+    fn unpack(mut self) -> (ContextMenuItem, MenuIndent) {
+        let (items, children) = self.submenu.into_iter().map(Self::unpack).unzip();
+        self.item.submenu = items;
+        (
+            self.item,
+            MenuIndent {
+                depth: self.indent,
+                children,
+            },
+        )
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Deserialize)]
 struct ContextMenuPayload {
     #[serde(default)]
     x: Option<f32>,
@@ -73,7 +94,7 @@ struct ContextMenuPayload {
     #[serde(default, alias = "targetNodeId")]
     target_node_id: Option<String>,
     #[serde(default)]
-    items: Vec<ContextMenuItem>,
+    items: Vec<WireMenuItem>,
     #[serde(default, alias = "openSubmenuPath")]
     open_submenu_path: Vec<String>,
 }
@@ -145,6 +166,26 @@ impl UniversalUiRuntime {
         items: Vec<ContextMenuItem>,
         open_submenu_path: Vec<String>,
     ) {
+        self.open_menu_with_indents(
+            px,
+            py,
+            target_node_id,
+            items,
+            open_submenu_path,
+            MenuIndents::default(),
+        );
+    }
+
+    fn open_menu_with_indents(
+        &mut self,
+        px: f32,
+        py: f32,
+        target_node_id: Option<String>,
+        items: Vec<ContextMenuItem>,
+        open_submenu_path: Vec<String>,
+        indents: MenuIndents,
+    ) {
+        self.menu_indents = indents;
         if items.is_empty() {
             self.open_context_menu = None;
             return;
@@ -153,7 +194,10 @@ impl UniversalUiRuntime {
         let time_s = self.time_s;
         let atlas = &mut self.atlas;
         let cov_atlas = &mut self.coverage_atlas;
-        self.open_context_menu = Some(OpenContextMenuState::from_items_with_measure_scaled_path(
+        // A release at the opening location is not a request to expand
+        // whichever row ended up under the cursor after viewport clamping.
+        self.wait_for_menu_motion = open_submenu_path.is_empty();
+        self.open_context_menu = Some(OpenContextMenuState::from_indented_items(
             [px, py],
             target_node_id,
             items,
@@ -161,6 +205,7 @@ impl UniversalUiRuntime {
             self.env.viewport_h,
             dpi_scale,
             &open_submenu_path,
+            &mut self.menu_indents,
             |text, font_size| {
                 let laid = layout_rich_text(
                     atlas,
@@ -252,20 +297,25 @@ impl UniversalUiRuntime {
                     if let Ok(payload) = serde_json::from_str::<ContextMenuPayload>(trimmed) {
                         let px = payload.x.unwrap_or(self.human_cursor[0]);
                         let py = payload.y.unwrap_or(self.human_cursor[1]);
-                        self.open_context_menu_with_path(
+                        let (items, rows) =
+                            payload.items.into_iter().map(WireMenuItem::unpack).unzip();
+                        self.open_menu_with_indents(
                             px,
                             py,
                             payload.target_node_id,
-                            payload.items,
+                            items,
                             payload.open_submenu_path,
+                            MenuIndents::new(rows),
                         );
-                    } else if let Ok(items) = serde_json::from_str::<Vec<ContextMenuItem>>(trimmed)
-                    {
-                        self.open_context_menu(
+                    } else if let Ok(wire) = serde_json::from_str::<Vec<WireMenuItem>>(trimmed) {
+                        let (items, rows) = wire.into_iter().map(WireMenuItem::unpack).unzip();
+                        self.open_menu_with_indents(
                             self.human_cursor[0],
                             self.human_cursor[1],
                             None,
                             items,
+                            Vec::new(),
+                            MenuIndents::new(rows),
                         );
                     }
                 }
@@ -1587,6 +1637,7 @@ impl UniversalUiRuntime {
                 max_scroll,
                 track_rect: track,
                 thumb_rect: thumb,
+                clip,
             });
         }
         // Horizontal scrollbar
@@ -1635,6 +1686,7 @@ impl UniversalUiRuntime {
                 max_scroll,
                 track_rect: track,
                 thumb_rect: thumb,
+                clip,
             });
         }
     }
@@ -2197,7 +2249,7 @@ impl UniversalUiRuntime {
         let m = ContextMenuMetrics::for_dpi(self.dpi_scale);
         let s = m.dpi_scale;
         let full_clip = [0.0, 0.0, self.env.viewport_w, self.env.viewport_h];
-        for lvl in &menu.levels {
+        for (level, lvl) in menu.levels.iter().enumerate() {
             let has_icon_gutter = lvl
                 .items
                 .iter()
@@ -2292,8 +2344,9 @@ impl UniversalUiRuntime {
                 } else {
                     [196.0 / 255.0, 196.0 / 255.0, 196.0 / 255.0, 1.0]
                 };
+                let content_x = ir[0] + MenuIndent::offset(self.menu_indents.level(level), ii, s);
                 let label_x = snap_dp_to_physical_px(
-                    ir[0]
+                    content_x
                         + if total_gutter_w > 0.0 {
                             m.margin_x + total_gutter_w
                         } else {
@@ -2305,8 +2358,13 @@ impl UniversalUiRuntime {
 
                 if it.checkable {
                     let bsz = m.check_box_size;
-                    let bx = snap_dp_to_physical_px(ir[0] + m.margin_x + 1.2, s);
-                    let by = snap_dp_to_physical_px(ir[1] + ((ir[3] - bsz) * 0.5).max(0.0), s);
+                    let inset = (m.icon_size - bsz) * 0.5;
+                    let bx = snap_dp_to_physical_px(content_x + m.margin_x, s) + inset;
+                    let slot_top = (((ir[3] * s).round() - (m.icon_size * s).round()) * 0.5)
+                        .floor()
+                        .max(0.0)
+                        / s;
+                    let by = snap_dp_to_physical_px(ir[1] + slot_top, s) + inset;
                     let box_col = if it.checked {
                         [86.0 / 255.0, 158.0 / 255.0, 1.0, 1.0]
                     } else {
@@ -2406,13 +2464,13 @@ impl UniversalUiRuntime {
                             m.icon_size
                         };
                         let ix = snap_dp_to_physical_px(
-                            ir[0]
+                            content_x
                                 + m.margin_x
                                 + check_gutter_w
                                 + if is_small_ic { 2.0 } else { 0.0 },
                             s,
                         );
-                        let iy = snap_dp_to_physical_px(ir[1] + ((ir[3] - isz) * 0.5).max(0.0), s);
+                        let iy = snap_dp_to_physical_px(ir[1] + m.icon_inset_y(ir[3], isz), s);
                         let tint = if ic.starts_with("gd_ico_col_") {
                             [1.0, 1.0, 1.0, if it.disabled { 0.55 } else { 1.0 }]
                         } else if it.disabled {
@@ -2456,7 +2514,7 @@ impl UniversalUiRuntime {
                     self.emit_overlay_msdf_text(
                         packet,
                         "✓",
-                        snap_dp_to_physical_px(ir[0] + m.margin_x + 0.4, s),
+                        snap_dp_to_physical_px(content_x + m.margin_x + 0.4, s),
                         snap_dp_to_physical_px(ir[1] + 3.0, s),
                         m.icon_size,
                         tcol,

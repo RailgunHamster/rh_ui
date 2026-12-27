@@ -125,6 +125,7 @@ impl UniversalUiRuntime {
 
         // 2a. Global cascading ContextMenu popover on top of UI!
         if let Some(menu) = self.open_context_menu.clone() {
+            self.wait_for_menu_motion = false;
             if menu.contains_point(px, py) {
                 if let Some(it) = menu.hit_test_item(px, py) {
                     if it.submenu.is_empty() {
@@ -147,6 +148,28 @@ impl UniversalUiRuntime {
                             user_deviated: false,
                         };
                     }
+                    // Touch and keyboard-driven pointers need not move before
+                    // clicking. Identify the branch while reserving commands for leaves.
+                    if let Some(active) = &mut self.open_context_menu {
+                        active.update_indented_hover(
+                            px,
+                            py,
+                            self.env.viewport_w,
+                            self.env.viewport_h,
+                            &mut self.menu_indents,
+                        );
+                    }
+                    self.invalidate_ui_state();
+                    return UiHitResult {
+                        blocked_3d_scene: true,
+                        hit_element_id: Some(it.id),
+                        hit_guide_id: None,
+                        dispatched_command: None,
+                        local_pos: [px, py],
+                        origin,
+                        cursor_moved: false,
+                        user_deviated: false,
+                    };
                 }
                 return UiHitResult {
                     blocked_3d_scene: true,
@@ -732,7 +755,18 @@ impl UniversalUiRuntime {
         self.human_cursor = [px, py];
         self.human_hover_id = hit.clone();
         if let Some(ref mut menu) = self.open_context_menu {
-            menu.update_hover(px, py, self.env.viewport_w, self.env.viewport_h);
+            let [x, y] = menu.anchor_pos;
+            let moved = (px - x).abs().max((py - y).abs()) * menu.dpi_scale >= 0.5;
+            if !self.wait_for_menu_motion || moved {
+                self.wait_for_menu_motion = false;
+                menu.update_indented_hover(
+                    px,
+                    py,
+                    self.env.viewport_w,
+                    self.env.viewport_h,
+                    &mut self.menu_indents,
+                );
+            }
         }
         if let Some(ref mut combo) = self.open_combo_box {
             let lr = combo.list_rect;

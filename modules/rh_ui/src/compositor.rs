@@ -1117,6 +1117,7 @@ struct PersistentTaffyLayout {
     taffy: tf::TaffyTree<LayoutNodeContext>,
     // Consumed during the root walk of a single document replacement.
     relink: Option<Vec<Option<tf::NodeId>>>,
+    reveal_on_mount: Vec<tf::NodeId>,
     node_ids: hashbrown::HashMap<crate::UiSnapshotText, tf::NodeId>,
     last_measure_sigs: HashMap<tf::NodeId, u64>,
     root_id: Option<tf::NodeId>,
@@ -1151,6 +1152,7 @@ impl Default for PersistentTaffyLayout {
         Self {
             taffy,
             relink: None,
+            reveal_on_mount: Vec::new(),
             node_ids: hashbrown::HashMap::new(),
             last_measure_sigs: HashMap::new(),
             root_id: None,
@@ -1172,6 +1174,7 @@ impl PersistentTaffyLayout {
 
     fn clear_all(&mut self) {
         self.taffy.clear();
+        self.reveal_on_mount.clear();
         self.surface_hint = 0;
         self.relink = None;
         self.node_ids.clear();
@@ -1261,6 +1264,10 @@ impl PersistentTaffyLayout {
                 {
                     self.surface_hint += 1;
                 }
+                let reveal = ctx
+                    .attrs
+                    .get("reveal-on-mount")
+                    .is_some_and(|v| v == "true");
                 let created = if children.is_empty() {
                     self.taffy.new_leaf_with_context(tf_style, ctx).ok()?
                 } else {
@@ -1268,6 +1275,9 @@ impl PersistentTaffyLayout {
                     let _ = self.taffy.set_node_context(id, Some(ctx));
                     id
                 };
+                if reveal {
+                    self.reveal_on_mount.push(created);
+                }
                 slot.insert_with_key(key.into(), created);
                 if let Some(sig) = measure_sig {
                     self.last_measure_sigs.insert(created, sig);
@@ -1379,6 +1389,8 @@ pub struct UniversalUiRuntime {
     pub active_tooltip: ActiveTooltipState,
     pub scroll_offsets_x: HashMap<String, f32>,
     scrollbar_hits: Vec<wave1_widgets::ScrollbarHitEntry>,
+    menu_indents: crate::editor_widgets::MenuIndents,
+    wait_for_menu_motion: bool,
     last_context_menu_json_hash: Option<u64>,
     touch_inertia: HashMap<String, InertiaState>,
     last_touch_gesture_sig: Option<u64>,
@@ -1580,6 +1592,8 @@ impl UniversalUiRuntime {
             active_tooltip: ActiveTooltipState::default(),
             scroll_offsets_x: HashMap::new(),
             scrollbar_hits: Vec::new(),
+            menu_indents: Default::default(),
+            wait_for_menu_motion: false,
             last_context_menu_json_hash: None,
             touch_inertia: HashMap::new(),
             last_touch_gesture_sig: None,
@@ -3034,6 +3048,39 @@ impl UniversalUiRuntime {
                     },
                     extensions::measure_text(atlas_ref, layout_dpi_scale),
                 );
+            }
+            // Newly mounted flyouts may be nested in a scrollable inspector.
+            // Reveal them before paint and hit testing, never on a later user scroll.
+            let tree = &persistent.taffy;
+            for child in persistent.reveal_on_mount.drain(..) {
+                let Ok(layout) = tree.layout(child) else {
+                    continue;
+                };
+                let height = layout.size.height;
+                let mut top = layout.location.y;
+                let mut next = tree.parent(child);
+                while let Some(id) = next {
+                    let (Ok(bounds), Some(ctx)) = (tree.layout(id), tree.get_node_context(id))
+                    else {
+                        break;
+                    };
+                    if ctx.style.overflow == UiOverflow::Scroll {
+                        let viewport = bounds.size.height;
+                        let old = self
+                            .scroll_offsets
+                            .get(&ctx.node_id)
+                            .copied()
+                            .unwrap_or_default();
+                        let offset = (top + height - viewport).max(old).min(top).max(0.0);
+                        if height > 0.0 && viewport > 0.0 && offset != old {
+                            self.scroll_offsets.insert(ctx.node_id.clone(), offset);
+                            self.scroll_velocities.remove(&ctx.node_id);
+                        }
+                        break;
+                    }
+                    top += bounds.location.y;
+                    next = tree.parent(id);
+                }
             }
             load_stage!("layout");
             persistent.root_id = rid;
