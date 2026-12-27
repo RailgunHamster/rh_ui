@@ -2,6 +2,90 @@ use super::*;
 use crate::guide_primitives::overlap_area;
 
 #[test]
+fn plain_captions_decode_entities_once_in_snapshots_and_accessible_names() {
+    let mut ui = UniversalUiRuntime::new(640.0, 320.0);
+    ui.hot_reload_rhui(
+        r#"<Panel id="panel" style="width:640px; height:320px; flex-direction:column;">
+            <Text id="title">Directories &amp; Files:</Text>
+            <Label id="literal">Show &amp;amp; and &lt;b&gt;</Label>
+            <Button id="help" @click="help"><Text id="caption">Tips &amp; FAQ</Text></Button>
+            <Text id="quoted">&quot;A&quot; &amp; &apos;B&apos;</Text>
+            <Text id="named" aria-label="Use &amp;amp; literally">A &amp; B</Text>
+            <Button id="plain" @click="copy">Copy &amp;amp;</Button>
+        </Panel>"#,
+    )
+    .unwrap();
+
+    for _ in 0..2 {
+        let frame = ui.build_frame(0.016);
+        for (id, expected) in [
+            ("title", "Directories & Files:"),
+            ("literal", "Show &amp; and <b>"),
+            ("caption", "Tips & FAQ"),
+            ("help", "Tips & FAQ"),
+            ("quoted", "\"A\" & 'B'"),
+            ("named", "A & B"),
+            ("plain", "Copy &amp;"),
+        ] {
+            let node = frame.nodes.iter().find(|n| n.id == id).unwrap();
+            assert_eq!(node.text.as_deref(), Some(expected), "snapshot {id}");
+            let name = &frame
+                .accessibility_snapshot
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .unwrap()
+                .label;
+            let spoken = if id == "named" {
+                "Use &amp; literally"
+            } else {
+                expected
+            };
+            assert_eq!(name.as_str(), spoken, "accessible name {id}");
+        }
+    }
+}
+
+#[test]
+fn a_localized_button_uses_one_visible_caption_without_changing_hit_bounds() {
+    let mut ui = UniversalUiRuntime::new(600.0, 320.0);
+    ui.hot_reload_rhui(
+        r#"<Panel style="width:600px; height:320px; flex-direction:column;">
+            <Button id="play" style="width:240px; height:50px;" @click="run">
+                <Text id="action" style="width:120px; height:24px;">@loc(action.play)</Text>
+            </Button>
+            <Button id="empty" @click="empty"><Image id="icon" /></Button>
+            <Button id="many" style="width:240px; height:64px;" @click="more">
+                <Text id="one" style="width:120px; height:22px;">@loc(first)</Text>
+                <Text id="two" style="width:120px; height:22px;">@loc(second)</Text>
+            </Button>
+            <Button id="pair" style="width:240px; height:64px;" @click="pair">
+                <Text style="width:120px; height:22px;">First</Text>
+                <Label style="width:120px; height:22px;">Second</Label>
+            </Button>
+            <Button id="hidden" style="width:240px; height:50px;" @click="icon">
+                <Text style="width:120px; height:22px; opacity:0;">Hidden</Text>
+            </Button>
+            <Text id="rich"><b>A &amp; B</b></Text>
+        </Panel>"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let frame = ui.build_frame(0.016);
+        let get = |id: &str| frame.nodes.iter().find(|n| n.id == id).unwrap();
+        let button = get("play");
+        assert!(get("action").text.as_deref().is_some_and(|t| !t.is_empty()));
+        assert_eq!(button.text.as_deref(), get("action").text.as_deref());
+        assert!(button.hot_rect[2] > get("action").rect[2]);
+        assert_eq!(button.on_click.as_deref(), Some("run"));
+        for id in ["empty", "many", "pair", "hidden"] {
+            assert!(get(id).text.as_deref().is_none_or(str::is_empty), "{id}");
+        }
+        assert_eq!(get("rich").text.as_deref(), Some("<b>A &amp; B</b>"));
+    }
+}
+
+#[test]
 fn transparent_targets_use_the_presented_hit_list_after_a_nearly_opaque_overlay() {
     use crate::display::pointer_coverage::{
         ColorAttachment, ColorBlend, CoverageOp, FragmentColors, PointerCoverage,

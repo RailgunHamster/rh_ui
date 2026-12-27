@@ -1379,7 +1379,18 @@ impl UniversalUiRuntime {
                     .iter()
                     .any(|tag| node.tag.eq_ignore_ascii_case(tag)))
         {
-            node.children.iter().find_map(|ch| ch.text.clone())
+            // Button captions from Text and Label are resolved from the
+            // visible children after layout. Falling back to the first raw
+            // string here would name hidden or ambiguous buttons.
+            let button = node.tag.eq_ignore_ascii_case("Button");
+            node.children.iter().find_map(|ch| {
+                if button
+                    && (ch.tag.eq_ignore_ascii_case("Text") || ch.tag.eq_ignore_ascii_case("Label"))
+                {
+                    return None;
+                }
+                ch.text.clone()
+            })
         } else {
             None
         };

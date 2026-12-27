@@ -908,6 +908,7 @@ impl UniversalUiRuntime {
         {
             let index = self.record_hit_and_diagnostics(
                 &ctx,
+                None,
                 parent_access,
                 parent_node_id,
                 rect,
@@ -1826,6 +1827,7 @@ impl UniversalUiRuntime {
         let access_index = packet.accessibility_snapshot.nodes.len();
         let node_index = self.record_hit_and_diagnostics(
             &diag_ctx,
+            Self::button_caption(taffy, nid, &diag_ctx),
             parent_access,
             parent_node_id,
             rect,
@@ -2429,6 +2431,7 @@ impl UniversalUiRuntime {
         let access_index = packet.accessibility_snapshot.nodes.len();
         self.record_hit_and_diagnostics(
             &ctx,
+            Self::button_caption(taffy, nid, &ctx),
             parent_access,
             parent_node_id,
             rect,
@@ -2535,10 +2538,56 @@ impl UniversalUiRuntime {
         }
     }
 
+    // Text and Label bodies stay escaped for the rich-text renderer. Decode
+    // plain bodies once for observers. Attributes and edit values are already
+    // plain strings, and real markup must keep its original escapes.
+    fn plain_caption(text: &str) -> String {
+        if text.contains('&') && !text.contains('<') {
+            crate::rhui::decode_xml_entities(text)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    // Use the laid-out child so bindings and localization have resolved. Never
+    // assign an arbitrary label when multiple children could name a button.
+    fn button_caption<'a>(
+        taffy: &'a tf::TaffyTree<LayoutNodeContext>,
+        nid: tf::NodeId,
+        ctx: &LayoutNodeContext,
+    ) -> Option<&'a str> {
+        if ctx.text.is_some() || !ctx.tag.eq_ignore_ascii_case("button") {
+            return None;
+        }
+        let mut caption = None;
+        for id in taffy::TraversePartialTree::child_ids(taffy, nid) {
+            let Some(child) = taffy.get_node_context(id) else {
+                continue;
+            };
+            if !(child.tag.eq_ignore_ascii_case("Text") || child.tag.eq_ignore_ascii_case("Label"))
+                || child.style.opacity <= 0.0
+            {
+                continue;
+            }
+            let Some(text) = child.text.as_deref().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let bounds = taffy.layout(id).ok()?.size;
+            if bounds.width <= 0.0 || bounds.height <= 0.0 {
+                continue;
+            }
+            if caption.replace(text).is_some() {
+                return None;
+            }
+        }
+        caption
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_hit_and_diagnostics(
         &mut self,
         ctx: &LayoutNodeContext,
+        button_caption: Option<&str>,
         parent_access: Option<usize>,
         parent_node_id: Option<&str>,
         rect: [f32; 4],
@@ -2609,7 +2658,11 @@ impl UniversalUiRuntime {
             is_retainer,
             retainer_redrawn,
             color_rgba: ctx.style.background_color,
-            text: ctx.text.clone(),
+            text: match tag_low.as_ref() {
+                "text" | "label" => ctx.text.as_deref().map(Self::plain_caption),
+                "button" if ctx.text.is_none() => button_caption.map(Self::plain_caption),
+                _ => ctx.text.clone(),
+            },
             guide_id: guide_id.to_owned(),
             guide_i18n_key: ctx.details().guide_i18n_key.clone(),
             text_en: ctx.details().text_en.clone(),
