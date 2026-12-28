@@ -35,6 +35,19 @@ fn bitmap_strikes_preserve_color_and_scale() {
                     .count()
                     > 10
             );
+            let mask = engine
+                .rasterize_hinted_coverage_r8(face, id, px, 400)
+                .unwrap();
+            assert_eq!(
+                (mask.width, mask.height, mask.left_px, mask.top_px),
+                (bitmap.width, bitmap.height, bitmap.left_px, bitmap.top_px)
+            );
+            assert!(
+                mask.alpha_r8
+                    .iter()
+                    .copied()
+                    .eq(bitmap.rgba.chunks_exact(4).map(|p| p[3]))
+            );
             width = bitmap.width;
         }
     }

@@ -2247,12 +2247,24 @@ impl TextShapingEngine {
         let mut scaler = builder.build();
         let img = Render::new(&[Source::Outline])
             .format(Format::Alpha)
-            .render(&mut scaler, glyph_id as u16)
-            .ok_or_else(|| format!("glyph_id {glyph_id} produced empty coverage (whitespace)"))?;
-
-        if img.placement.width == 0 || img.placement.height == 0 {
-            return Err("empty coverage bitmap".to_string());
-        }
+            .render(&mut scaler, glyph_id as u16);
+        let Some(img) = img.filter(|img| img.placement.width > 0 && img.placement.height > 0)
+        else {
+            // A bitmap-only face has no monochrome outline. Mask-only consumers
+            // still need the exact placement and coverage of its native strike.
+            let color = self
+                .rasterize_color_rgba(font_index, glyph_id, physical_px.max(6.), weight)
+                .ok_or_else(|| {
+                    format!("glyph_id {glyph_id} produced empty coverage (whitespace)")
+                })?;
+            return Ok(HintedCoverageGlyph {
+                width: color.width,
+                height: color.height,
+                left_px: color.left_px,
+                top_px: color.top_px,
+                alpha_r8: color.rgba.chunks_exact(4).map(|p| p[3]).collect(),
+            });
+        };
         Ok(HintedCoverageGlyph {
             width: img.placement.width,
             height: img.placement.height,
