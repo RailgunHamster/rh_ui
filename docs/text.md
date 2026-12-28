@@ -1,0 +1,47 @@
+# 多语言文字与字体包
+
+`shape_text_styled` 接收逻辑顺序的 UTF-8。段落先按双向级别排序，按字素、书写系统和字体组织连续文本，再用 Rustybuzz 排版。字形的 `cluster` 是原字符串的字节偏移。同一字素可有多个字形。需要指定段落方向时使用 `directional_runs`。断行先取 UAX #14 机会，再根据字素和标点禁则收紧。东南亚文字按簇保护，未提供词典断词。
+
+## 添加字体
+
+宿主可以用 `new_empty()` 建立确定的字体集合，通过 `register_font` 传入字体字节。需要系统后备字库时调用 `install_platform_fallbacks()`。桌面默认预设可以在启动前设置环境变量 `RH_TEXT_FONT_PACK` 指向下列格式的 UTF-8 JSON 文件。也可显式调用 `load_font_pack` 并检查返回值。
+
+```json
+{
+  "locale": "zh-CN",
+  "fonts": [
+    {
+      "name": "Project variable",
+      "path": "fonts/MyVariable.ttf",
+      "family": "Ui",
+      "index": 0,
+      "weight": 450,
+      "instance": {
+        "axes": { "wght": 450 },
+        "features": { "liga": 1 },
+        "preferred": true,
+        "ranges": [[32, 126]]
+      }
+    },
+    {
+      "name": "Project icons",
+      "path": "fonts/Icons.otf",
+      "instance": { "preferred": true, "ranges": [[57344, 63743]], "palette": 0 }
+    }
+  ]
+}
+```
+
+文件名相对清单目录。集合中的字面按零起始编号选择，范围为十进制闭区间，空范围允许完整字符表。每包 1 至 64 个字面，每个文件最多 64 MiB，累计最多 256 MiB。无效路径、轴或字体会使整包失败。换字体后使用新的 `font_revision()` 重新布局并丢弃旧纹理。项目自行核对授权、版本和文件摘要。库不会下载字体或上传文本。
+
+`inspect_coverage` 逐字素返回 UTF-8 区间、命中的字体索引和逐字体探测结果。配合 `font_names()` 可定位范围限制、缺字、变体退回基本字形与分解表情。仅在排障时调用。字体缺少某个序列时无法保证合字，更不能保证所有 Unicode 字符都有图形。
+
+`rasterize_color_rgba` 返回直通 Alpha 的 sRGB 像素及定位信息。彩色分层使用 COLR v0 与 CPAL，位图使用 Swash 支持的彩色字形。矢量路径接收颜色分层。位图需要宿主 RGBA 纹理路径。暂不保证 COLR v1 渐变、SVG 字形或平台专用格式。小字号单色文字仍可使用 `rasterize_hinted_coverage_r8`。
+
+## 离线验收
+
+在 Windows 安装多语种补充字体后设置以下变量，运行 `node scripts/test-text.mjs`。脚本验证语料摘要，运行工作区和包括外部样本在内的全部文字测试。缺少必需的样本会失败。数据和字体不随仓库分发。
+
+* `RH_TEXT_UCD` 目录下放置 [GraphemeBreakTest 17](https://www.unicode.org/Public/17.0.0/ucd/auxiliary/GraphemeBreakTest.txt)、[LineBreakTest 15](https://www.unicode.org/Public/15.0.0/ucd/auxiliary/LineBreakTest.txt)、[BidiTest 16](https://www.unicode.org/Public/16.0.0/ucd/BidiTest.txt) 和 [BidiCharacterTest 16](https://www.unicode.org/Public/16.0.0/ucd/BidiCharacterTest.txt)。版本对应各自依赖的数据表。断行采用数字表达式定制规则。
+* `RH_TEXT_COLOR_STRIKE` 指向 [Noto Color Emoji 固定样本](https://github.com/googlefonts/noto-emoji/blob/3f09871afd5de7289104b2feb6192f5c196af32a/2D/fonts/NotoColorEmoji.ttf)。
+* `RH_TEST_CJK_TTC` 指向 Android 的 NotoSansCJK-Regular.ttc，`RH_TEST_FONT_PRESETS` 指向编辑器预设字体目录。

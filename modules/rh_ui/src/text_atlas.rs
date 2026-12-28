@@ -2177,6 +2177,11 @@ pub fn layout_vertical_rl_glyphs(
         };
     }
 
+    // Treat the complete cluster as one vertical cell, including across span
+    // boundaries. Its first scalar owns the style and the advance.
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut starts = plain.grapheme_indices(true).map(|(i, _)| i).peekable();
+    char_entries.retain(|(i, _, _)| starts.next_if_eq(i).is_some());
     let mut per_byte = vec![0.0f32; plain.len()];
     for &(b, ch, ref st) in &char_entries {
         if b < per_byte.len() {
@@ -2228,7 +2233,7 @@ pub fn layout_vertical_rl_glyphs(
         let mut pen_y = 0.0f32;
 
         let first_e = char_entries.partition_point(|&(b, _, _)| b < col_span.byte_start);
-        for &(b, raw_ch, ref style) in &char_entries[first_e..] {
+        for (idx, &(b, raw_ch, ref style)) in char_entries.iter().enumerate().skip(first_e) {
             if b >= col_span.byte_end {
                 break;
             }
@@ -2243,7 +2248,12 @@ pub fn layout_vertical_rl_glyphs(
 
             let eff_ch =
                 resolve_vertical_char(&atlas.engine, raw_ch, style.font_family, style.font_weight);
-            let ch_str = eff_ch.encode_utf8(&mut tmp_char_buf);
+            let end = char_entries.get(idx + 1).map_or(plain.len(), |e| e.0);
+            let ch_str: &str = if end - b == raw_ch.len_utf8() {
+                eff_ch.encode_utf8(&mut tmp_char_buf)
+            } else {
+                &plain[b..end]
+            };
             let shaped =
                 atlas
                     .engine
@@ -2423,6 +2433,33 @@ pub fn layout_vertical_rl_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_vector_atlas_preserves_color_layers() {
+        let mut atlas = GpuVectorGlyphAtlas::default();
+        let mut engine = TextShapingEngine::new_empty();
+        engine.install_platform_fallbacks();
+        for sample in ["😀", "👩🏽‍💻"] {
+            let shaped = engine.shape_text(sample, 30.);
+            assert_eq!(shaped.missing_glyph_count, 0);
+            assert_eq!(shaped.glyphs.len(), 1);
+            let g = &shaped.glyphs[0];
+            let key = GlyphCacheKey {
+                font_index: g.font_index,
+                glyph_id: g.glyph_id,
+                weight: 400,
+            };
+            atlas.encode(&mut engine, key, 0);
+            let layers = &atlas.colors[&key];
+            let colors: std::collections::HashSet<_> = layers
+                .iter()
+                .filter(|(g, _)| g.has_outline)
+                .filter_map(|(_, c)| *c)
+                .collect();
+            assert!(colors.len() >= 3, "{sample} missing distinct layers");
+        }
+    }
 
     #[test]
     fn measure_rich_text_bounds_handles_zero_font_headless_linux_cjk() {

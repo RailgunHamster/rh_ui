@@ -1,11 +1,14 @@
 //! Unicode Line-Breaking, East-Asian Kinsoku Shori (`禁则处理`), and Southeast-Asian
 //! Syllable-Cluster-Safe Wrapping (`Thai`, `Lao`, `Khmer`, `Myanmar`).
 //!
-//! Pure Rust with zero extra crate dependencies; consumed by `rh_ui` for both horizontal
-//! multi-line text wrapping (`measure_rich_text_bounds_scaled` / `layout_rich_text_v2`)
-//! and vertical column wrapping (`writing-mode: vertical-rl`).
+//! Uses `unicode-segmentation` extended grapheme clusters and `unicode-linebreak` UAX #14
+//! line-break opportunities; consumed by `rh_ui` for both horizontal multi-line text wrapping
+//! (`measure_rich_text_bounds_scaled` / `layout_rich_text_v2`) and vertical column wrapping
+//! (`writing-mode: vertical-rl`).
 
 use serde::{Deserialize, Serialize};
+use unicode_linebreak::{BreakOpportunity, linebreaks};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A single wrapped line slice referencing UTF-8 byte offsets in the original input string.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,6 +73,7 @@ fn is_thai_consonant(ch: char) -> bool {
     matches!(ch as u32, 0x0E01..=0x0E2E)
 }
 
+#[cfg(test)]
 #[inline]
 fn is_thai_trailing_mark(ch: char) -> bool {
     matches!(
@@ -88,6 +92,7 @@ fn is_lao_consonant(ch: char) -> bool {
     matches!(ch as u32, 0x0E81..=0x0EAE)
 }
 
+#[cfg(test)]
 #[inline]
 fn is_lao_trailing_mark(ch: char) -> bool {
     matches!(
@@ -101,6 +106,7 @@ fn is_khmer_consonant(ch: char) -> bool {
     matches!(ch as u32, 0x1780..=0x17A2)
 }
 
+#[cfg(test)]
 #[inline]
 fn is_khmer_trailing_mark(ch: char) -> bool {
     matches!(ch as u32, 0x17B6..=0x17D1 | 0x17D3 | 0x17DD)
@@ -129,6 +135,7 @@ fn is_myanmar_trailing_mark(ch: char) -> bool {
 }
 
 /// General Unicode combining marks (`Mn`/`Mc`), variation selectors, emoji modifiers, and Indic/Arabic marks.
+#[cfg(test)]
 #[inline]
 fn is_combining_or_extend(ch: char) -> bool {
     let u = ch as u32;
@@ -154,11 +161,7 @@ fn is_combining_or_extend(ch: char) -> bool {
         )
 }
 
-#[inline]
-fn is_regional_indicator(ch: char) -> bool {
-    matches!(ch as u32, 0x1F1E6..=0x1F1FF)
-}
-
+#[cfg(test)]
 #[inline]
 fn is_east_asian_breakable(ch: char) -> bool {
     let u = ch as u32;
@@ -190,179 +193,304 @@ fn is_breakable_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\u{3000}')
 }
 
-/// Segments `text` into indivisible grapheme / Southeast-Asian syllable clusters as `(byte_start, byte_end)`.
+/// Segments `text` into indivisible extended grapheme / Southeast-Asian orthographic clusters
+/// as `(byte_start, byte_end)`.
 ///
-/// Guarantees:
-/// - Thai leading vowels (`U+0E40..=U+0E44`) and Lao leading vowels (`U+0EC0..=U+0EC4`) stay glued
-///   to their following consonant and all trailing combining vowels / tone marks.
-/// - Khmer coeng (`U+17D2`) and Myanmar virama (`U+1039`) stay glued to their subscript consonant.
-/// - All Unicode combining marks (`Mn`/`Mc`), variation selectors, ZWJ sequences, and emoji modifiers
-///   stay attached to their base character.
+/// Extended grapheme boundaries come from `unicode-segmentation` (covering combining marks,
+/// variation selectors, ZWJ emoji sequences, flags, and Indic conjuncts). SEA leading vowels,
+/// Khmer coeng, and Myanmar virama are additionally glued to their following consonant so
+/// emergency wrapping never splits those orthographic units.
 pub fn segment_clusters(text: &str) -> Vec<(usize, usize)> {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let n = chars.len();
-    let mut clusters = Vec::with_capacity(n);
-    let mut i = 0usize;
+    let mut clusters: Vec<(usize, usize)> = Vec::new();
 
-    while i < n {
-        let start = chars[i].0;
-        let first = chars[i].1;
-        i += 1;
-
-        // Hard newline is always its own single cluster (CRLF grouped together).
-        if first == '\r' && i < n && chars[i].1 == '\n' {
-            i += 1;
-            let end = if i < n { chars[i].0 } else { text.len() };
-            clusters.push((start, end));
-            continue;
-        }
-        if first == '\n' {
-            let end = if i < n { chars[i].0 } else { text.len() };
-            clusters.push((start, end));
-            continue;
-        }
-
-        // Regional indicator pair (e.g. flag emojis).
-        if is_regional_indicator(first) && i < n && is_regional_indicator(chars[i].1) {
-            i += 1;
-        }
-
-        // Thai / Lao leading vowel attaches to the immediately following consonant.
-        if is_thai_leading_vowel(first) && i < n && is_thai_consonant(chars[i].1) {
-            i += 1;
-        } else if is_lao_leading_vowel(first) && i < n && is_lao_consonant(chars[i].1) {
-            i += 1;
-        }
-
-        // Consume all trailing combining marks, SEA vowels/tones, Khmer coeng / Myanmar virama
-        // stacked consonants, and ZWJ-joined emoji/script sequences.
-        loop {
-            if i >= n {
-                break;
-            }
-            let ch = chars[i].1;
-            if is_combining_or_extend(ch) {
-                i += 1;
-                continue;
-            }
-            // Khmer coeng (U+17D2) glues the following consonant into the same syllable cluster.
-            if ch == '\u{17D2}' {
-                i += 1;
-                if i < n && is_khmer_consonant(chars[i].1) {
-                    i += 1;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let end = start + grapheme.len();
+        if let Some(last) = clusters.last_mut() {
+            let prev_last = text[last.0..last.1].chars().next_back();
+            let next_first = grapheme.chars().next();
+            let glue = match (prev_last, next_first) {
+                (Some(prev), Some(next)) => {
+                    (is_thai_leading_vowel(prev) && is_thai_consonant(next))
+                        || (is_lao_leading_vowel(prev) && is_lao_consonant(next))
+                        || (prev == '\u{17D2}' && is_khmer_consonant(next))
+                        || (prev == '\u{1039}' && is_myanmar_consonant(next))
+                        || (is_myanmar_trailing_mark(next) && matches!(prev as u32, 0x1000..=0x109f))
+                        // Fallback for engines/data without GB9c Indic conjunct handling.
+                        || (prev == '\u{094D}' && matches!(next as u32, 0x0915..=0x0939))
                 }
+                _ => false,
+            };
+            if glue {
+                last.1 = end;
                 continue;
             }
-            // Myanmar virama (U+1039) glues the following consonant into the same syllable cluster.
-            if ch == '\u{1039}' {
-                i += 1;
-                if i < n && is_myanmar_consonant(chars[i].1) {
-                    i += 1;
-                }
-                continue;
-            }
-            // Devanagari virama / halant (U+094D) glues conjunct consonant.
-            if ch == '\u{094D}' {
-                i += 1;
-                if i < n && matches!(chars[i].1 as u32, 0x0915..=0x0939) {
-                    i += 1;
-                }
-                continue;
-            }
-            // Zero-Width Joiner binds the next grapheme base.
-            if ch == '\u{200D}' {
-                i += 1;
-                if i < n && chars[i].1 != '\n' && chars[i].1 != '\r' {
-                    i += 1;
-                }
-                continue;
-            }
-            break;
         }
-
-        let end = if i < n { chars[i].0 } else { text.len() };
         clusters.push((start, end));
     }
 
     clusters
 }
 
+#[inline]
+fn is_hard_break_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\r' | '\n' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// Returns the byte start of a mandatory hard-break separator ending at `break_end`, if any.
+fn hard_break_start(text: &str, break_end: usize) -> Option<usize> {
+    if break_end == 0 || break_end > text.len() || !text.is_char_boundary(break_end) {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if break_end >= 2 && bytes[break_end - 2] == b'\r' && bytes[break_end - 1] == b'\n' {
+        return Some(break_end - 2);
+    }
+    let ch = text[..break_end].chars().next_back()?;
+    if is_hard_break_char(ch) {
+        Some(break_end - ch.len_utf8())
+    } else {
+        None
+    }
+}
+
+/// Collects UAX #14 break opportunities as `(byte_offset, mandatory)` pairs.
+pub fn unicode_breaks(text: &str) -> Vec<(usize, bool)> {
+    let bytes = text.as_bytes();
+    let mut raw: Vec<(usize, bool)> = Vec::new();
+
+    for (mut offset, opportunity) in linebreaks(text) {
+        if offset > text.len() {
+            continue;
+        }
+        // UAX #14's CR x LF rule should already report the break after LF.
+        // Normalize defensively so CRLF always remains one two-byte separator.
+        if offset > 0
+            && offset < bytes.len()
+            && bytes[offset - 1] == b'\r'
+            && bytes[offset] == b'\n'
+        {
+            offset += 1;
+        }
+        let mandatory = matches!(opportunity, BreakOpportunity::Mandatory)
+            || hard_break_start(text, offset).is_some();
+        raw.push((offset, mandatory));
+    }
+
+    contextual_breaks(text, &mut raw);
+    raw.sort_by_key(|&(offset, _)| offset);
+    let mut out: Vec<(usize, bool)> = Vec::with_capacity(raw.len());
+    for (offset, mandatory) in raw {
+        if let Some(last) = out.last_mut() {
+            if last.0 == offset {
+                last.1 |= mandatory;
+                continue;
+            }
+        }
+        out.push((offset, mandatory));
+    }
+    out
+}
+
+// Unicode 15.0.0, UAX #14 LB30. Intersection of LineBreak OP/CP with
+// EastAsianWidth F, W, H. These punctuation marks can break next to Latin text.
+fn east_asian_bracket(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x2329
+            | 0x3008
+            | 0x300a
+            | 0x300c
+            | 0x300e
+            | 0x3010
+            | 0x3014
+            | 0x3016
+            | 0x3018
+            | 0x301a
+            | 0x301d
+            | 0xfe17
+            | 0xfe35
+            | 0xfe37
+            | 0xfe39
+            | 0xfe3b
+            | 0xfe3d
+            | 0xfe3f
+            | 0xfe41
+            | 0xfe43
+            | 0xfe47
+            | 0xfe59
+            | 0xfe5b
+            | 0xfe5d
+            | 0xff08
+            | 0xff3b
+            | 0xff5b
+            | 0xff5f
+            | 0xff62
+    )
+}
+
+// Unicode 15.0.0 emoji-data Extended_Pictographic intersected with
+// DerivedGeneralCategory Cn. LB30b keeps a future pictograph with its modifier.
+fn reserved_pictograph(ch: char) -> bool {
+    matches!(ch as u32, 0x1f02c..=0x1f02f | 0x1f094..=0x1f09f | 0x1f0af..=0x1f0b0 | 0x1f0c0 | 0x1f0d0 | 0x1f0f6..=0x1f0ff | 0x1f1ae..=0x1f1e5 | 0x1f203..=0x1f20f | 0x1f23c..=0x1f23f | 0x1f249..=0x1f24f | 0x1f252..=0x1f25f | 0x1f266..=0x1f2ff | 0x1f6d8..=0x1f6db | 0x1f6ed..=0x1f6ef | 0x1f6fd..=0x1f6ff | 0x1f777..=0x1f77a | 0x1f7da..=0x1f7df | 0x1f7ec..=0x1f7ef | 0x1f7f1..=0x1f7ff | 0x1f80c..=0x1f80f | 0x1f848..=0x1f84f | 0x1f85a..=0x1f85f | 0x1f888..=0x1f88f | 0x1f8ae..=0x1f8af | 0x1f8b2..=0x1f8ff | 0x1fa54..=0x1fa5f | 0x1fa6e..=0x1fa6f | 0x1fa7d..=0x1fa7f | 0x1fa89..=0x1fa8f | 0x1fabe | 0x1fac6..=0x1facd | 0x1fadc..=0x1fadf | 0x1fae9..=0x1faef | 0x1faf9..=0x1faff | 0x1fc00..=0x1fffd)
+}
+
+// The pair table cannot see a numeric expression or East_Asian_Width.
+// Apply UAX #14 Example 7 numeric tailoring and the LB30/LB30b exceptions.
+// Use LB9/LB10 effective classes while retaining the original UTF-8 offsets.
+fn contextual_breaks(text: &str, breaks: &mut Vec<(usize, bool)>) {
+    use unicode_linebreak::{BreakClass::*, break_property};
+    let mut previous = Mandatory;
+    let mut base = '\0';
+    let mut number = false;
+    let mut closed_number = false;
+    let mut joiner = false;
+    let mut blocked = Vec::new();
+    for (offset, ch) in text.char_indices() {
+        let mut class = break_property(ch as u32);
+        let zwj = class == ZeroWidthJoiner;
+        if matches!(class, CombiningMark | ZeroWidthJoiner) {
+            if !matches!(
+                previous,
+                Mandatory | CarriageReturn | LineFeed | NextLine | Space | ZeroWidthSpace
+            ) {
+                joiner = zwj;
+                continue;
+            }
+            class = Alphabetic;
+        }
+        if matches!(class, Ambiguous | Unknown | ComplexContext | Surrogate) {
+            class = Alphabetic;
+        }
+        if !joiner {
+            let allow = match (previous, class) {
+                (Alphabetic | HebrewLetter | Numeric, OpenPunctuation) => east_asian_bracket(ch),
+                (InfixSeparator | Symbol, Numeric) => !number,
+                (ClosePunctuation | CloseParenthesis, Prefix | Postfix) => !closed_number,
+                (Prefix | Postfix, OpenPunctuation) => {
+                    text[offset + ch.len_utf8()..]
+                        .chars()
+                        .map(|c| break_property(c as u32))
+                        .find(|c| !matches!(c, CombiningMark | ZeroWidthJoiner))
+                        != Some(Numeric)
+                }
+                _ => false,
+            };
+            if allow {
+                breaks.push((offset, false));
+            }
+            if (class == EmojiModifier && reserved_pictograph(base))
+                || (number && matches!(class, Prefix | Postfix))
+            {
+                blocked.push(offset);
+            }
+        }
+        closed_number = number && matches!(class, ClosePunctuation | CloseParenthesis);
+        number = class == Numeric || (number && matches!(class, InfixSeparator | Symbol));
+        previous = class;
+        base = ch;
+        joiner = zwj;
+    }
+    if !blocked.is_empty() {
+        breaks.retain(|(i, hard)| *hard || blocked.binary_search(i).is_err());
+    }
+}
+
+/// Byte ranges `(separator_start, separator_end)` of mandatory hard breaks.
+fn forced_break_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (offset, mandatory) in unicode_breaks(text) {
+        if mandatory {
+            if let Some(start) = hard_break_start(text, offset) {
+                ranges.push((start, offset));
+            }
+        }
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    ranges
+}
+
 /// Returns sorted legal UTF-8 byte offsets where a line break is permitted in `text`,
 /// obeying East-Asian Kinsoku Shori (`no_start` / `no_end`), Southeast-Asian syllable cluster
-/// integrity, Latin/word integrity, and explicit `\n` hard breaks.
+/// integrity, and UAX #14 hard/soft break rules.
 pub fn find_break_opportunities(text: &str) -> Vec<usize> {
     if text.is_empty() {
         return Vec::new();
     }
     let clusters = segment_clusters(text);
-    let mut opps = Vec::with_capacity(clusters.len());
+    find_break_opportunities_with_clusters(text, &clusters)
+}
 
+fn find_break_opportunities_with_clusters(text: &str, clusters: &[(usize, usize)]) -> Vec<usize> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+
+    let cluster_starts: Vec<usize> = clusters.iter().map(|&(start, _)| start).collect();
+    let boundary_index = |offset: usize| -> Option<usize> {
+        if offset == 0 || offset >= text.len() {
+            return None;
+        }
+        cluster_starts.binary_search(&offset).ok()
+    };
+    let mut opps = Vec::with_capacity(clusters.len() + 1);
+
+    for (offset, mandatory) in unicode_breaks(text) {
+        if mandatory {
+            if offset == text.len()
+                || hard_break_start(text, offset).is_some()
+                || (offset > 0 && offset < text.len() && boundary_index(offset).is_some())
+            {
+                opps.push(offset);
+            }
+            continue;
+        }
+
+        let idx = match boundary_index(offset) {
+            Some(idx) => idx,
+            None => continue,
+        };
+        let (p_start, p_end) = clusters[idx - 1];
+        let (n_start, n_end) = clusters[idx];
+        let prev_last = text[p_start..p_end].chars().next_back().unwrap_or(' ');
+        let next_first = text[n_start..n_end].chars().next().unwrap_or(' ');
+        if is_hard_break_char(next_first)
+            || is_kinsoku_no_start(next_first)
+            || is_kinsoku_no_end(prev_last)
+        {
+            continue;
+        }
+        opps.push(offset);
+    }
+
+    // UAX #14 has no dictionary-based word breaking for unspaced SEA scripts.
+    // Preserve orthographic-cluster boundaries as legal opportunities, still filtered by Kinsoku.
     for i in 1..clusters.len() {
         let (p_start, p_end) = clusters[i - 1];
         let (n_start, n_end) = clusters[i];
-        let prev_slice = &text[p_start..p_end];
-        let next_slice = &text[n_start..n_end];
-        let prev_first = prev_slice.chars().next().unwrap_or(' ');
-        let prev_last = prev_slice.chars().next_back().unwrap_or(prev_first);
-        let next_first = next_slice.chars().next().unwrap_or(' ');
-
-        // Explicit newline is always a mandatory break opportunity immediately after it.
-        if prev_last == '\n' {
-            opps.push(n_start);
+        let prev_first = text[p_start..p_end].chars().next().unwrap_or(' ');
+        let prev_last = text[p_start..p_end]
+            .chars()
+            .next_back()
+            .unwrap_or(prev_first);
+        let next_first = text[n_start..n_end].chars().next().unwrap_or(' ');
+        if is_hard_break_char(next_first)
+            || is_breakable_space(next_first)
+            || is_kinsoku_no_start(next_first)
+            || is_kinsoku_no_end(prev_last)
+        {
             continue;
         }
-        // Do not introduce a redundant soft break immediately before a hard newline.
-        if next_first == '\n' || next_first == '\r' {
-            continue;
-        }
-
-        // Kinsoku prohibitions take absolute priority over soft breaks.
-        if is_kinsoku_no_start(next_first) || is_kinsoku_no_end(prev_last) {
-            continue;
-        }
-
-        let mut allow = false;
-
-        // 1. After breakable whitespace (collapse consecutive spaces so break lands at word start).
-        if is_breakable_space(prev_first) && !is_breakable_space(next_first) {
-            allow = true;
-        }
-        // 2. After hyphen/em-dash inside compound words (but not negative numbers like `-12` or leading `-`).
-        else if (prev_last == '-' || prev_last == '—')
-            && i >= 2
-            && !is_breakable_space(
-                text[clusters[i - 2].0..clusters[i - 2].1]
-                    .chars()
-                    .next()
-                    .unwrap_or(' '),
-            )
-            && !next_first.is_ascii_digit()
-            && !is_breakable_space(next_first)
-        {
-            allow = true;
-        }
-        // 3. After path/URL slash `/` (avoid splitting `//` or `://`).
-        else if prev_last == '/' && next_first != '/' && !is_breakable_space(next_first) {
-            allow = true;
-        }
-        // 4. East-Asian ideographs / Kana / Hangul / fullwidth boundaries (including EA <-> Latin/digit).
-        else if !is_breakable_space(next_first)
-            && (is_east_asian_breakable(prev_first) || is_east_asian_breakable(next_first))
-        {
-            allow = true;
-        }
-        // 5. Southeast-Asian unspaced syllable cluster boundaries (Thai / Lao / Khmer / Myanmar).
-        else if !is_breakable_space(next_first)
-            && (is_sea_script(prev_first) || is_sea_script(next_first))
-        {
-            allow = true;
-        }
-
-        if allow {
+        if is_sea_script(prev_first) || is_sea_script(next_first) {
             opps.push(n_start);
         }
     }
 
+    opps.sort_unstable();
+    opps.dedup();
     if opps.last().copied() != Some(text.len()) {
         opps.push(text.len());
     }
@@ -376,7 +504,7 @@ fn trim_trailing_ascii_spaces(s: &str) -> &str {
 
 /// Wraps `text` to `max_width` using `measure`, strictly enforcing East-Asian Kinsoku Shori,
 /// Southeast-Asian syllable cluster integrity, whole-word Latin wrapping, grapheme-safe emergency
-/// breaking for overlong words, and explicit `\n` hard line breaks.
+/// breaking for overlong words, and UAX #14 mandatory hard line breaks (including CRLF / U+2029).
 pub fn wrap_lines_kinsoku(
     text: &str,
     max_width: f32,
@@ -408,28 +536,17 @@ pub fn wrap_lines_kinsoku_with_first_width(
     let mut para_start = 0usize;
     let mut is_first_global_line = true;
 
-    let bytes = text.as_bytes();
-    while para_start <= text.len() {
-        let mut para_end = para_start;
-        let mut has_newline_after = false;
-        let mut next_para_start = text.len() + 1;
+    let forced = forced_break_ranges(text);
+    let mut forced_idx = 0usize;
 
-        while para_end < bytes.len() {
-            if bytes[para_end] == b'\n' {
-                has_newline_after = true;
-                next_para_start = para_end + 1;
-                break;
-            }
-            if bytes[para_end] == b'\r'
-                && para_end + 1 < bytes.len()
-                && bytes[para_end + 1] == b'\n'
-            {
-                has_newline_after = true;
-                next_para_start = para_end + 2;
-                break;
-            }
-            para_end += 1;
-        }
+    loop {
+        let (para_end, has_newline_after, next_para_start) = if forced_idx < forced.len() {
+            let (sep_start, sep_end) = forced[forced_idx];
+            (sep_start, true, sep_end)
+        } else {
+            (text.len(), false, text.len())
+        };
+        debug_assert!(para_end >= para_start);
 
         let para = &text[para_start..para_end];
         if para.is_empty() {
@@ -441,15 +558,24 @@ pub fn wrap_lines_kinsoku_with_first_width(
             });
             is_first_global_line = false;
         } else {
-            let opps = find_break_opportunities(para);
             let clusters = segment_clusters(para);
+            let opps = find_break_opportunities_with_clusters(para, &clusters);
             let mut cur = 0usize;
 
             while cur < para.len() {
-                // Skip leading spaces introduced after a soft line wrap.
+                // Skip leading standalone ASCII-space clusters after a soft wrap.
                 if cur > 0 {
-                    while cur < para.len() && para.as_bytes()[cur] == b' ' {
-                        cur += 1;
+                    loop {
+                        let ci = clusters.partition_point(|&(start, _)| start < cur);
+                        if ci >= clusters.len() || clusters[ci].0 != cur {
+                            break;
+                        }
+                        let (start, end) = clusters[ci];
+                        if &para[start..end] == " " {
+                            cur = end;
+                        } else {
+                            break;
+                        }
                     }
                     if cur >= para.len() {
                         break;
@@ -566,35 +692,24 @@ pub fn wrap_lines_kinsoku_with_first_width(
                                 break;
                             }
                         }
-                        // Ensure emergency split still respects Kinsoku when possible!
-                        if fit_c < end_c_idx {
-                            let next_ch = para[clusters[fit_c].0..].chars().next().unwrap_or(' ');
-                            if is_kinsoku_no_start(next_ch) {
-                                if fit_c > first_c_idx + 1 {
-                                    fit_c -= 1;
-                                } else {
-                                    // Hang single trailing `no_start` char rather than starting next line with it.
-                                    while fit_c < end_c_idx {
-                                        let nc =
-                                            para[clusters[fit_c].0..].chars().next().unwrap_or(' ');
-                                        if is_kinsoku_no_start(nc) {
-                                            fit_c += 1;
-                                        } else {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        while fit_c > first_c_idx + 1 {
-                            let last_slice = &para[clusters[fit_c - 1].0..clusters[fit_c - 1].1];
-                            let last_ch = last_slice.chars().next_back().unwrap_or(' ');
-                            if is_kinsoku_no_end(last_ch) {
-                                fit_c -= 1;
-                            } else {
-                                break;
-                            }
-                        }
+                        // Prefer a legal break before the overflow. If none fits, hang
+                        // punctuation beyond the margin. Both searches are bounded.
+                        let allowed = |ci: usize| {
+                            let prev = para[clusters[ci - 1].0..clusters[ci - 1].1]
+                                .chars()
+                                .next_back()
+                                .unwrap();
+                            !is_kinsoku_no_end(prev)
+                                && (ci == end_c_idx
+                                    || !is_kinsoku_no_start(
+                                        para[clusters[ci].0..].chars().next().unwrap(),
+                                    ))
+                        };
+                        fit_c = ((first_c_idx + 1)..=fit_c)
+                            .rev()
+                            .find(|&ci| allowed(ci))
+                            .or_else(|| ((fit_c + 1)..=end_c_idx).find(|&ci| allowed(ci)))
+                            .unwrap_or(end_c_idx);
                         clusters[fit_c - 1].1
                     }
                 };
@@ -621,6 +736,7 @@ pub fn wrap_lines_kinsoku_with_first_width(
             break;
         }
         para_start = next_para_start;
+        forced_idx += 1;
     }
 
     out
@@ -787,5 +903,112 @@ mod tests {
         // "Supercalifragilistic" (20 * 6 = 120px) exceeds 66px -> emergency cluster-safe split!
         assert!(lines.len() >= 5);
         assert_eq!(lines[3..].concat(), "Supercalifragilistic");
+    }
+
+    #[test]
+    fn extended_graphemes_zwj_flags_and_indic_never_split() {
+        let text = "👨‍👩‍👧‍👦🇨🇳क्षि";
+        let clusters = segment_clusters(text);
+        let parts: Vec<&str> = clusters
+            .iter()
+            .map(|&(start, end)| &text[start..end])
+            .collect();
+        assert_eq!(parts, vec!["👨‍👩‍👧‍👦", "🇨🇳", "क्षि"]);
+        assert_eq!(parts.concat(), text);
+
+        let cluster_starts: Vec<usize> = clusters.iter().map(|&(start, _)| start).collect();
+        for pos in find_break_opportunities(text) {
+            if pos > 0 && pos < text.len() {
+                assert!(
+                    cluster_starts.binary_search(&pos).is_ok(),
+                    "break at byte {pos} split a grapheme cluster in {text:?}"
+                );
+            }
+        }
+
+        let measure = |s: &str| s.chars().count() as f32 * 10.0;
+        let spans = wrap_lines_kinsoku(text, 10.0, measure);
+        let lines: Vec<&str> = spans
+            .iter()
+            .map(|span| &text[span.byte_start..span.byte_end])
+            .collect();
+        assert_eq!(lines, vec!["👨‍👩‍👧‍👦", "🇨🇳", "क्षि"]);
+        assert_eq!(lines.concat(), text);
+    }
+
+    #[test]
+    fn crlf_and_unicode_paragraph_separator_preserve_offsets() {
+        let text = "你\r\n好\u{2029}界\r\n\r\n🙂";
+        let spans = wrap_lines_kinsoku(text, 1000.0, mono_measure);
+        let got: Vec<(usize, usize, &str, bool)> = spans
+            .iter()
+            .map(|span| {
+                (
+                    span.byte_start,
+                    span.byte_end,
+                    &text[span.byte_start..span.byte_end],
+                    span.hard_break_after,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 3, "你", true),
+                (5, 8, "好", true),
+                (11, 14, "界", true),
+                (16, 16, "", true),
+                (18, 22, "🙂", false),
+            ]
+        );
+        for span in &spans {
+            assert!(text.is_char_boundary(span.byte_start));
+            assert!(text.is_char_boundary(span.byte_end));
+        }
+
+        let forced = "a\r\nb\u{2029}c";
+        let opps = find_break_opportunities(forced);
+        assert_eq!(opps, vec![3, 7, 8]);
+        assert!(!opps.contains(&1));
+        assert!(!opps.contains(&2));
+        assert!(!opps.iter().any(|&pos| (4..7).contains(&pos)));
+    }
+
+    #[test]
+    fn narrow_columns_respect_kinsoku_and_never_split_graphemes() {
+        let text = "一二。三👨‍👩‍👧‍👦四「五」六";
+        let spans = wrap_lines_kinsoku(text, 10.0, mono_measure);
+        let lines: Vec<&str> = spans
+            .iter()
+            .map(|span| &text[span.byte_start..span.byte_end])
+            .collect();
+        assert!(lines.len() > 1);
+        assert_eq!(lines.concat(), text);
+
+        let cluster_starts: Vec<usize> = segment_clusters(text)
+            .into_iter()
+            .map(|(start, _)| start)
+            .collect();
+        for span in &spans {
+            if span.byte_start > 0 && span.byte_start < text.len() {
+                assert!(cluster_starts.binary_search(&span.byte_start).is_ok());
+            }
+            if span.byte_end > 0 && span.byte_end < text.len() {
+                assert!(cluster_starts.binary_search(&span.byte_end).is_ok());
+            }
+        }
+        for line in &lines {
+            assert!(!line.is_empty());
+            let first = line.chars().next().unwrap();
+            let last = line.chars().next_back().unwrap();
+            assert!(
+                !is_kinsoku_no_start(first),
+                "narrow line started with forbidden char {first:?}: {lines:?}"
+            );
+            assert!(
+                !is_kinsoku_no_end(last),
+                "narrow line ended with forbidden char {last:?}: {lines:?}"
+            );
+        }
     }
 }

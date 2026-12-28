@@ -1,5 +1,13 @@
 pub mod cjk_l10n;
+mod color;
+mod font_pack;
+mod international;
+#[cfg(test)]
+mod international_tests;
 pub use cjk_l10n::*;
+pub use color::ColorGlyph;
+pub use font_pack::FontInstance;
+pub use international::{ClusterCoverage, Coverage, DirectionalRun, directional_runs};
 pub mod gpu_vector;
 pub use gpu_vector::*;
 pub mod line_break;
@@ -620,6 +628,8 @@ impl std::ops::Deref for LoadedFont {
 }
 
 struct FontSource {
+    instance: FontInstance,
+    color: bool,
     name: String,
     has_color_outlines: bool,
     data: Arc<Vec<u8>>,
@@ -640,7 +650,8 @@ struct FontSource {
 
 impl PartialEq for LoadedFont {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        self.instance == other.instance
+            && self.name == other.name
             && self.data == other.data
             && self.system_cjk_region == other.system_cjk_region
             && self.named_cjk_region == other.named_cjk_region
@@ -684,7 +695,8 @@ pub struct TextShapingEngine {
     locale_font_priority: Vec<String>,
     scale_ctx: ScaleContext,
     resolve_cache: RwLock<HashMap<(char, FontFamilyKind, u16), Option<(usize, u16, bool)>>>,
-    shape_cache: RwLock<HashMap<(String, u32, FontFamilyKind, u16), ShapedTextResult>>,
+    shape_cache:
+        RwLock<HashMap<(String, u32, FontFamilyKind, u16, Option<bool>), ShapedTextResult>>,
 }
 
 impl TextShapingEngine {
@@ -922,6 +934,10 @@ impl TextShapingEngine {
         self.font_revision = next_font_revision();
         self.fonts
             .push(LoadedFont::from_source(Arc::new(FontSource {
+                instance: FontInstance::default(),
+                color: face.tables().colr.is_some()
+                    || face.tables().cbdt.is_some()
+                    || face.tables().sbix.is_some(),
                 has_color_outlines: face.tables().colr.is_some(),
                 named_cjk_region: cjk_face_region(&name),
                 name,
@@ -959,7 +975,6 @@ impl TextShapingEngine {
         self.add_font_bytes(name, bytes, face_index)
     }
 
-    #[cfg(any(target_os = "android", test))]
     fn add_system_cjk_faces(&mut self, bytes: Vec<u8>) {
         let data = Arc::new(bytes);
         let count = ttf_parser::fonts_in_collection(&data).unwrap_or(1);
@@ -1039,6 +1054,10 @@ impl TextShapingEngine {
         let _ = eng.load_font_preset("inter_noto_jb", None);
         if eng.fonts.is_empty() {
             eng.load_os_fallback_fonts();
+            eng.install_platform_fallbacks();
+            if let Err(err) = eng.install_configured_fonts() {
+                eprintln!("rh_text font pack: {err}");
+            }
         }
         eng
     }
@@ -1374,6 +1393,7 @@ impl TextShapingEngine {
         let norm = preset_id.trim().to_ascii_lowercase();
         let search_dirs = Self::collect_font_search_dirs(fonts_dir);
         let mut next = Self::new_empty();
+        next.active_locale.clone_from(&self.active_locale);
         next.active_preset = match norm.as_str() {
             "sarasa_maple" | "sarasa" | "2" => "sarasa_maple".to_string(),
             "inter_misans_jb" | "misans" | "3" => "inter_misans_jb".to_string(),
@@ -1853,10 +1873,18 @@ impl TextShapingEngine {
                 next.active_preset
             ));
         }
+        next.install_platform_fallbacks();
+        if let Err(err) = next.install_configured_fonts() {
+            eprintln!("rh_text font pack: {err}");
+        }
         let names = next.font_names();
-        if self.active_preset == next.active_preset && self.fonts == next.fonts {
+        if self.active_preset == next.active_preset
+            && self.active_locale == next.active_locale
+            && self.fonts == next.fonts
+        {
             return Ok(names);
         }
+        self.active_locale = next.active_locale;
         self.font_revision = next.font_revision;
         self.fonts = next.fonts;
         self.active_preset = next.active_preset;
@@ -1900,7 +1928,9 @@ impl TextShapingEngine {
         let mut best: Option<((u8, i32), usize, ttf_parser::GlyphId, bool)> = None;
         let emoji = matches!(ch as u32, 0x1F000..=0x1FAFF);
         for (idx, f) in self.fonts.iter().enumerate() {
-            if !emoji && f.name == "SegoeUIEmoji" {
+            if !f.instance.allows(ch)
+                || (!emoji && f.color && !f.instance.preferred && ch.is_ascii())
+            {
                 continue;
             }
             let Ok(face) = ttf_parser::Face::parse(&f.data, f.face_index) else {
@@ -1912,10 +1942,7 @@ impl TextShapingEngine {
             if gid.0 == 0 {
                 continue;
             }
-            if cfg!(target_os = "windows") && emoji && f.has_color_outlines {
-                best = Some(((0, 0), idx, gid, true));
-                break;
-            }
+
             // Lower score = better match!
             let family_pen = if f.family == family { 0 } else { 10_000 };
             let cjk_pen = if f.is_cjk_fallback { 1_000 } else { 0 };
@@ -1934,7 +1961,7 @@ impl TextShapingEngine {
                     .position(|p| fname_low.starts_with(&p.to_ascii_lowercase()))
                 {
                     // Strongly prefer earlier locale-matched font faces (overrides default CJK index order)
-                    -1_500 + (rank as i32) * 120
+                    -5_000 + (rank.min(30) as i32) * 120 - cjk_pen
                 } else {
                     0
                 }
@@ -1958,8 +1985,19 @@ impl TextShapingEngine {
                 }
             };
             let score = (
-                group,
-                family_pen + cjk_pen + locale_bonus + weight_diff * 2 + (idx as i32),
+                if f.instance.preferred && f.family == family {
+                    0
+                } else {
+                    group
+                },
+                family_pen + cjk_pen + locale_bonus + weight_diff * 2 + (idx as i32)
+                    - if f.instance.preferred && f.family == family {
+                        50000
+                    } else if emoji && f.color {
+                        30000
+                    } else {
+                        0
+                    },
             );
             if best.as_ref().map(|b| score < b.0).unwrap_or(true) {
                 best = Some((score, idx, gid, native_weight));
@@ -1967,6 +2005,9 @@ impl TextShapingEngine {
         }
         let res = best.map(|(_, idx, gid, nw)| (idx, gid.0, nw));
         if let Ok(mut guard) = self.resolve_cache.write() {
+            if guard.len() >= 65536 {
+                guard.clear();
+            }
             guard.insert(key, res);
         }
         res.map(|(idx, gid, nw)| (idx, ttf_parser::GlyphId(gid), nw))
@@ -1997,6 +2038,17 @@ impl TextShapingEngine {
         family: FontFamilyKind,
         weight: u16,
     ) -> ShapedTextResult {
+        self.shape_with_direction(text, font_size_px, family, weight, None)
+    }
+
+    pub fn shape_with_direction(
+        &self,
+        text: &str,
+        font_size_px: f32,
+        family: FontFamilyKind,
+        weight: u16,
+        base_rtl: Option<bool>,
+    ) -> ShapedTextResult {
         let mut glyphs = Vec::new();
         let mut total_adv = 0.0f32;
         let mut primary_cnt = 0usize;
@@ -2018,86 +2070,30 @@ impl TextShapingEngine {
                 total_advance_x: fallback_adv,
                 primary_glyph_count: 0,
                 fallback_glyph_count: 0,
-                missing_glyph_count: text.chars().count(),
+                missing_glyph_count: unicode_segmentation::UnicodeSegmentation::graphemes(
+                    text, true,
+                )
+                .filter(|s| {
+                    s.chars()
+                        .any(|c| !international::nonprinting(c) && !c.is_whitespace())
+                })
+                .count(),
             };
         }
 
-        let size_bits = ((font_size_px * 64.0).round() as i32).max(1) as u32;
-        let cache_key = (text.to_string(), size_bits, family, weight);
+        let size_bits = font_size_px.to_bits();
+        let cache_key = (text.to_string(), size_bits, family, weight, base_rtl);
         if let Ok(guard) = self.shape_cache.read() {
             if let Some(hit) = guard.get(&cache_key) {
                 return hit.clone();
             }
         }
 
-        // Split into contiguous runs by resolved font index so HarfBuzz shapes kerning/ligatures per run!
-        let mut runs: Vec<(Option<(usize, bool)>, usize, String)> = Vec::new();
-        let mut after_replacement = false;
-        for (byte_idx, ch) in text.char_indices() {
-            let force_color = cfg!(target_os = "windows")
-                && !ch.is_ascii()
-                && text[byte_idx + ch.len_utf8()..].starts_with('\u{fe0f}');
-            let color_face = if force_color {
-                self.fonts.iter().position(|f| {
-                    f.has_color_outlines
-                        && ttf_parser::Face::parse(&f.data, f.face_index)
-                            .ok()
-                            .and_then(|face| face.glyph_index(ch))
-                            .is_some()
-                })
-            } else {
-                None
-            };
-            let resolved = color_face.map(|i| (i, true)).or_else(|| {
-                self.resolve_char_for_style(ch, family, weight)
-                    .map(|(i, _, nw)| (i, nw))
-            });
-            if cfg!(target_os = "windows") {
-                // Joiners and variation selectors belong to the preceding shaping run.
-                if matches!(ch as u32, 0x200C..=0x200D | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF) {
-                    if let Some(last) = runs.last_mut() {
-                        last.2.push(ch);
-                    }
-                    continue;
-                }
-                if resolved.is_none()
-                    && !ch.is_control()
-                    && !ch.is_whitespace()
-                    && !matches!(ch as u32, 0xAD | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF)
-                {
-                    if let Some((symbol, (fi, _, nw))) =
-                        ['\u{FFFD}', '\u{25A1}'].into_iter().find_map(|c| {
-                            self.resolve_char_for_style(c, family, weight)
-                                .map(|f| (c, f))
-                        })
-                    {
-                        missing_cnt += 1;
-                        // A replacement may have a different UTF-8 length. Isolate its cluster.
-                        runs.push((Some((fi, nw)), byte_idx, symbol.to_string()));
-                        after_replacement = true;
-                        continue;
-                    }
-                }
+        for item in self.items(text, family, weight, base_rtl) {
+            let (font_opt, base_byte, run_str) = (item.face, item.start, item.text);
+            if item.replacement && font_opt.is_some() {
+                missing_cnt += 1;
             }
-            let separate = std::mem::take(&mut after_replacement);
-            if let Some(last) = runs.last_mut() {
-                if !separate && last.0 == resolved {
-                    last.2.push(ch);
-                    continue;
-                }
-            }
-            runs.push((resolved, byte_idx, ch.to_string()));
-        }
-        // For RTL scripts (Arabic/Hebrew), display runs right-to-left while keeping each run's
-        // HarfBuzz contextual ligatures intact!
-        let has_rtl_script = text.chars().any(|c| {
-            ('\u{0590}'..='\u{06FF}').contains(&c) || ('\u{0750}'..='\u{077F}').contains(&c)
-        });
-        if has_rtl_script && runs.len() > 1 {
-            runs.reverse();
-        }
-
-        for (font_opt, base_byte, run_str) in runs {
             let Some((fi, has_native_weight)) = font_opt else {
                 missing_cnt += run_str.chars().count();
                 total_adv += run_str
@@ -2108,7 +2104,26 @@ impl TextShapingEngine {
             };
             let lf = &self.fonts[fi];
             let mut buf = rustybuzz::UnicodeBuffer::new();
-            buf.push_str(&run_str);
+            buf.push_str(run_str);
+            if !item.replacement {
+                buf.set_pre_context(&text[..item.start]);
+                buf.set_post_context(&text[item.end..]);
+            }
+            buf.set_direction(if item.rtl {
+                rustybuzz::Direction::RightToLeft
+            } else {
+                rustybuzz::Direction::LeftToRight
+            });
+            if let Some(script) = item.script.and_then(|s| {
+                rustybuzz::Script::from_iso15924_tag(rustybuzz::ttf_parser::Tag(
+                    s.as_iso15924_tag(),
+                ))
+            }) {
+                buf.set_script(script);
+            }
+            if let Ok(lang) = self.active_locale.parse() {
+                buf.set_language(lang);
+            }
             buf.guess_segment_properties();
             let dir = buf.direction();
             let script = buf.script();
@@ -2116,12 +2131,8 @@ impl TextShapingEngine {
             let lang_key = lang.as_ref().map(|l| l.as_str().to_string());
             let use_ui_features = !lf.is_cjk_fallback && family == FontFamilyKind::Ui;
             let weight_key = if lf.is_variable_wght { weight } else { 0 };
-            // Match Godot 4.8 Inter editor typography: serifed I / tailed l (`ss04`) and tabular digits (`tnum`)
-            let ui_features = [
-                rustybuzz::Feature::new(rustybuzz::ttf_parser::Tag::from_bytes(b"ss04"), 1, ..),
-                rustybuzz::Feature::new(rustybuzz::ttf_parser::Tag::from_bytes(b"tnum"), 1, ..),
-            ];
-            let features: &[rustybuzz::Feature] = if use_ui_features { &ui_features } else { &[] };
+            let configured_features = lf.features(family);
+            let features = configured_features.as_slice();
             let (out, upem) = {
                 let Ok(mut guard) = lf.rb_face.lock() else {
                     missing_cnt += run_str.chars().count();
@@ -2142,12 +2153,9 @@ impl TextShapingEngine {
                         .sum::<f32>();
                     continue;
                 };
-                if lf.is_variable_wght && cached.applied_weight != Some(weight) {
-                    cached.face.set_variations(&[rustybuzz::Variation {
-                        tag: rustybuzz::ttf_parser::Tag::from_bytes(b"wght"),
-                        value: weight as f32,
-                    }]);
-                    cached.applied_weight = Some(weight);
+                if cached.applied_weight != Some(weight_key) {
+                    lf.apply_coordinates(&mut cached.face, weight);
+                    cached.applied_weight = Some(weight_key);
                 }
                 let upem = cached.face.units_per_em().max(1) as f32;
                 let CachedRbFace { face, plans, .. } = cached;
@@ -2162,6 +2170,9 @@ impl TextShapingEngine {
             let scale = font_size_px / upem;
 
             for (info, pos) in out.glyph_infos().iter().zip(out.glyph_positions().iter()) {
+                if info.glyph_id == 0 && !item.replacement {
+                    missing_cnt += 1;
+                }
                 let xa = pos.x_advance as f32 * scale;
                 let ya = pos.y_advance as f32 * scale;
                 total_adv += xa;
@@ -2232,9 +2243,7 @@ impl TextShapingEngine {
             .builder(font_ref)
             .size(physical_px.max(6.0))
             .hint(true);
-        if lf.is_variable_wght {
-            builder = builder.variations(&[("wght", weight as f32)]);
-        }
+        builder = builder.variations(lf.coordinates(weight));
         let mut scaler = builder.build();
         let img = Render::new(&[Source::Outline])
             .format(Format::Alpha)
@@ -2283,15 +2292,13 @@ impl TextShapingEngine {
             offset: lf.swash_offset,
             key: lf.swash_key,
         };
-        let palette = font.color_palettes().next()?;
+        let palette = font.color_palettes().nth(lf.instance.palette as usize)?;
         let mut builder = self
             .scale_ctx
             .builder(font)
             .size(GPU_VECTOR_UPEM)
             .hint(false);
-        if lf.is_variable_wght {
-            builder = builder.variations(&[("wght", weight as f32)]);
-        }
+        builder = builder.variations(lf.coordinates(weight));
         let outline = builder.build().scale_color_outline(glyph_id as u16)?;
         let mut layers = Vec::with_capacity(outline.len());
         for i in 0..outline.len() {
@@ -2328,9 +2335,7 @@ impl TextShapingEngine {
             .builder(font_ref)
             .size(GPU_VECTOR_UPEM)
             .hint(false);
-        if lf.is_variable_wght {
-            builder = builder.variations(&[("wght", weight as f32)]);
-        }
+        builder = builder.variations(lf.coordinates(weight));
         let mut scaler = builder.build();
         let outline = scaler
             .scale_outline(glyph_id as u16)
@@ -2424,8 +2429,11 @@ impl TextShapingEngine {
             .ok_or_else(|| format!("font_index {font_index} out of range"))?;
         let mut face = ttf_parser::Face::parse(&lf.data, lf.face_index)
             .map_err(|e| format!("parse face: {e}"))?;
-        if lf.is_variable_wght {
-            let _ = face.set_variation(ttf_parser::Tag::from_bytes(b"wght"), weight as f32);
+        for (tag, value) in lf.coordinates(weight) {
+            let _ = face.set_variation(
+                ttf_parser::Tag::from_bytes(tag.as_bytes().try_into().unwrap()),
+                value,
+            );
         }
         let upem = face.units_per_em().max(1) as f32;
         let mut builder = OutlineCollector::new();
@@ -2503,8 +2511,11 @@ impl TextShapingEngine {
             .ok_or_else(|| format!("font_index {font_index} out of range"))?;
         let mut face = ttf_parser::Face::parse(&lf.data, lf.face_index)
             .map_err(|e| format!("parse face: {e}"))?;
-        if lf.is_variable_wght {
-            let _ = face.set_variation(ttf_parser::Tag::from_bytes(b"wght"), weight as f32);
+        for (tag, value) in lf.coordinates(weight) {
+            let _ = face.set_variation(
+                ttf_parser::Tag::from_bytes(tag.as_bytes().try_into().unwrap()),
+                value,
+            );
         }
         let upem = face.units_per_em().max(1) as f32;
         let mut builder = OutlineCollector::new();

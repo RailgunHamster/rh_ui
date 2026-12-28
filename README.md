@@ -4,7 +4,7 @@
 
 | 模块 | 用途 |
 | --- | --- |
-| `rh_text` | 字体选择、排版、分行、字形轮廓和字形图集 |
+| `rh_text` | [字体选择、多语言排版、彩色字形和字体包](docs/text.md) |
 | `rh_ui` | UniversalUiRuntime、RHUI、RHSS、布局、控件、输入法、焦点、滚动和可访问性 |
 | `rh_ui_frame` | 屏幕绘制指令、字形图集增量和 RHF1 二进制编解码 |
 | `rh_ui_cordis` | Windows DLL、Android SO 及浏览器 WASM 入口 |
