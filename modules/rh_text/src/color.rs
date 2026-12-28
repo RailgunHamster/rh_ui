@@ -103,6 +103,65 @@ impl TextShapingEngine {
         })
     }
 
+    // Android ships different file names across OS versions and vendors. Keep
+    // at most one regular face per script and share the resulting sources
+    // across windows. A failed decoder must not suppress the next candidate.
+    #[cfg(target_os = "android")]
+    fn install_android_script_fonts(&mut self) {
+        for script in [
+            "Arabic",
+            "Hebrew",
+            "Devanagari",
+            "Bengali",
+            "Tamil",
+            "Telugu",
+            "Malayalam",
+            "Kannada",
+            "Gurmukhi",
+            "Gujarati",
+            "Oriya",
+            "Sinhala",
+            "Thai",
+            "Khmer",
+            "Myanmar",
+            "Lao",
+            "Armenian",
+            "Georgian",
+            "Ethiopic",
+            "Tibetan",
+            "Syriac",
+            "Thaana",
+            "Mongolian",
+        ] {
+            let prefixes: &[&str] = match script {
+                "Arabic" => &["NotoSans", "NotoNaskh"],
+                "Tibetan" => &["NotoSans", "NotoSerif"],
+                _ => &["NotoSans"],
+            };
+            'search: for prefix in prefixes {
+                let name = format!("{prefix}{script}");
+                for suffix in [
+                    "-Regular.ttf",
+                    "-VF.ttf",
+                    "-Regular.otf",
+                    "UI-Regular.ttf",
+                    "UI-VF.ttf",
+                ] {
+                    let path = Path::new("/system/fonts").join(format!("{name}{suffix}"));
+                    let Ok(bytes) = super::font_pack::bounded(&path, 16 * 1024 * 1024) else {
+                        continue;
+                    };
+                    if self
+                        .add_font_bytes_styled(&name, bytes, 0, FontFamilyKind::Ui, 400, true)
+                        .is_ok()
+                    {
+                        break 'search;
+                    }
+                }
+            }
+        }
+    }
+
     /// Use the platform collection only after the host has installed its preferred faces.
     /// A font pack can be used independently on sandboxed or web targets.
     pub fn install_platform_fallbacks(&mut self) -> usize {
@@ -162,9 +221,20 @@ impl TextShapingEngine {
                     ("Kohinoor", "Kohinoor.ttc"),
                 ],
             );
-            #[cfg(any(target_os = "android", target_os = "linux"))]
+            #[cfg(target_os = "android")]
+            {
+                let root = Path::new("/system/fonts");
+                load(
+                    root,
+                    &[
+                        ("NotoColorEmoji", "NotoColorEmoji.ttf"),
+                        ("NotoSansSymbols", "NotoSansSymbols2-Regular.ttf"),
+                        ("SystemCJK", "NotoSansCJK-Regular.ttc"),
+                    ],
+                );
+            }
+            #[cfg(target_os = "linux")]
             for path in [
-                "/system/fonts",
                 "/usr/share/fonts/truetype/noto",
                 "/usr/share/fonts/opentype/noto",
                 "/usr/share/fonts/truetype/dejavu",
@@ -188,6 +258,8 @@ impl TextShapingEngine {
                 );
             }
             let _ = &mut load;
+            #[cfg(target_os = "android")]
+            engine.install_android_script_fonts();
             // Segoe UI Emoji exposes regional indicators but lacks many flag ligatures.
             // Leave user and system faces first when they have a complete color sequence.
             let _ = engine.add_font_bytes_styled(

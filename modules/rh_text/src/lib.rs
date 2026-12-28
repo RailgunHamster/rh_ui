@@ -1033,17 +1033,7 @@ impl TextShapingEngine {
                 continue;
             };
             first_valid.get_or_insert(index);
-            let region = face
-                .names()
-                .into_iter()
-                .filter(|n| {
-                    matches!(
-                        n.name_id,
-                        ttf_parser::name_id::POST_SCRIPT_NAME | ttf_parser::name_id::FAMILY
-                    )
-                })
-                .filter_map(|n| n.to_string())
-                .find_map(|name| cjk_face_region(&name));
+            let region = cjk_region_from_face(&face);
             if let Some(region) = region
                 && !found.contains(&region)
             {
@@ -2716,6 +2706,39 @@ pub fn estimate_fallback_char_advance_px(ch: char, font_size_px: f32) -> f32 {
     } else {
         0.56 * font_size_px
     }
+}
+
+fn cjk_region_from_face(face: &ttf_parser::Face<'_>) -> Option<&'static str> {
+    face.names()
+        .into_iter()
+        .filter(|n| {
+            matches!(
+                n.name_id,
+                ttf_parser::name_id::POST_SCRIPT_NAME
+                    | ttf_parser::name_id::FAMILY
+                    | ttf_parser::name_id::TYPOGRAPHIC_FAMILY
+            )
+        })
+        .filter_map(|n| n.to_string())
+        .find_map(|name| cjk_face_region(&name))
+}
+
+/// Pick a regional CJK face for hosts that can pass only one TTC index.
+/// Prefer a known region over an unnamed fallback; never assume a TTC order.
+pub fn preferred_cjk_face(bytes: &[u8], locale: &str) -> Option<u32> {
+    let regions = cjk_region_order(locale);
+    let count = ttf_parser::fonts_in_collection(bytes).unwrap_or(1);
+    (0..count)
+        .filter_map(|index| {
+            let face = ttf_parser::Face::parse(bytes, index).ok()?;
+            face.glyph_index('文')?;
+            let rank = cjk_region_from_face(&face)
+                .and_then(|name| regions.iter().position(|&r| r == name))
+                .unwrap_or(regions.len());
+            Some((rank, index))
+        })
+        .min()
+        .map(|(_, index)| index)
 }
 
 fn cjk_face_region(name: &str) -> Option<&'static str> {
