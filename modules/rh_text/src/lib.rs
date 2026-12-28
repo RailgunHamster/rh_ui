@@ -412,6 +412,48 @@ impl OutlineCollector {
     }
 }
 
+impl FontSource {
+    // Some SF variable faces return no outline through ttf-parser. Retry in design
+    // units with the same face and axes used by the GPU vector backend. Discard
+    // any partial contours emitted by the first decoder before retrying.
+    fn collect_outline(
+        &self,
+        face: &ttf_parser::Face<'_>,
+        gid: ttf_parser::GlyphId,
+        weight: u16,
+    ) -> Option<OutlineCollector> {
+        use swash::zeno::{Command, PathData};
+        use ttf_parser::OutlineBuilder;
+        let mut out = OutlineCollector::new();
+        if face.outline_glyph(gid, &mut out).is_none() {
+            let font = swash::FontRef {
+                data: &self.data,
+                offset: self.swash_offset,
+                key: self.swash_key,
+            };
+            let mut ctx = swash::scale::ScaleContext::new();
+            let outline = ctx
+                .builder(font)
+                .variations(self.coordinates(weight))
+                .hint(false)
+                .build()
+                .scale_outline(gid.0)?;
+            out = OutlineCollector::new();
+            for cmd in outline.path().commands() {
+                match cmd {
+                    Command::MoveTo(p) => out.move_to(p.x, p.y),
+                    Command::LineTo(p) => out.line_to(p.x, p.y),
+                    Command::QuadTo(c, p) => out.quad_to(c.x, c.y, p.x, p.y),
+                    Command::CurveTo(c, d, p) => out.curve_to(c.x, c.y, d.x, d.y, p.x, p.y),
+                    Command::Close => out.close(),
+                }
+            }
+        }
+        out.finish();
+        (!out.cmds.is_empty()).then_some(out)
+    }
+}
+
 impl ttf_parser::OutlineBuilder for OutlineCollector {
     fn move_to(&mut self, x: f32, y: f32) {
         if self.in_contour {
@@ -2383,10 +2425,9 @@ impl TextShapingEngine {
         let lf = &self.fonts[fi];
         let face = ttf_parser::Face::parse(&lf.data, lf.face_index)
             .map_err(|e| format!("parse face: {e}"))?;
-        let mut builder = OutlineCollector::new();
-        face.outline_glyph(gid, &mut builder)
-            .ok_or_else(|| format!("glyph '{ch}' has no outline"))?;
-        builder.finish();
+        let builder = lf
+            .collect_outline(&face, gid, 400)
+            .ok_or_else(|| format!("glyph '{ch}' has no outline in {}", lf.name))?;
 
         #[cfg(not(target_family = "wasm"))]
         let (rgb, msdf_mae, sdf_mae) = {
@@ -2454,10 +2495,9 @@ impl TextShapingEngine {
             );
         }
         let upem = face.units_per_em().max(1) as f32;
-        let mut builder = OutlineCollector::new();
-        face.outline_glyph(ttf_parser::GlyphId(glyph_id as u16), &mut builder)
+        let builder = lf
+            .collect_outline(&face, ttf_parser::GlyphId(glyph_id as u16), weight)
             .ok_or_else(|| format!("glyph_id {glyph_id} has no outline (whitespace)"))?;
-        builder.finish();
         #[cfg(not(target_family = "wasm"))]
         let (rgba, mut plane) = {
             let mut rgba = vec![0u8; (cell_px * cell_px * 4) as usize];
@@ -2536,10 +2576,9 @@ impl TextShapingEngine {
             );
         }
         let upem = face.units_per_em().max(1) as f32;
-        let mut builder = OutlineCollector::new();
-        face.outline_glyph(ttf_parser::GlyphId(glyph_id as u16), &mut builder)
+        let builder = lf
+            .collect_outline(&face, ttf_parser::GlyphId(glyph_id as u16), weight)
             .ok_or_else(|| format!("glyph_id {glyph_id} has no outline (whitespace)"))?;
-        builder.finish();
         #[cfg(not(target_family = "wasm"))]
         let (r8, mut plane) = {
             let mut r8 = vec![0u8; (cell_px * cell_px) as usize];
@@ -2831,6 +2870,54 @@ mod tests {
                 assert_eq!(engine.fonts[i].system_cjk_region, Some(wanted));
             } else {
                 assert_eq!(engine.fonts[i].name, "MiSans-Regular");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_system_faces_cover_variable_outlines_arabic_and_color_strikes() {
+        let engine = TextShapingEngine::with_system_defaults();
+        let run = engine.shape_text("E العربية 文件", 32.);
+        assert_eq!(run.missing_glyph_count, 0);
+        let (font, gid) = engine.resolve_char('E').expect("Latin face");
+        for weight in [400, 700] {
+            let (msdf, m) = engine
+                .rasterize_msdf_glyph_rgba(font, gid.0.into(), 48, 4., weight)
+                .unwrap();
+            let (sdf, s) = engine
+                .rasterize_sdf_glyph_r8(font, gid.0.into(), 48, 4., weight)
+                .unwrap();
+            for plane in [m, s] {
+                assert!(
+                    plane.iter().all(|x| x.is_finite())
+                        && plane[2] > plane[0]
+                        && plane[3] > plane[1]
+                );
+            }
+            assert!(sdf.iter().any(|&a| a > 128) && sdf.contains(&0));
+            assert!(msdf.chunks_exact(4).any(|p| p[0] > 128 && p[1] > 128));
+        }
+        for sample in ["😀", "😃", "👩🏽‍💻", "🇨🇳", "❤️", "✈️"] {
+            let run = engine.shape_text(sample, 32.);
+            assert_eq!(run.missing_glyph_count, 0, "{sample}");
+            let mut visible = run.glyphs.iter().filter(|g| g.x_advance != 0.);
+            let g = visible.next().expect("empty emoji");
+            assert!(visible.next().is_none(), "split sequence {sample}");
+            assert_eq!(
+                engine.fonts[g.font_index].name, "AppleColorEmoji",
+                "{sample}"
+            );
+            for size in [16., 24., 32., 48., 64.] {
+                let tile = engine
+                    .rasterize_color_rgba(g.font_index, g.glyph_id, size, 400)
+                    .unwrap_or_else(|| panic!("no strike for {sample} at {size}"));
+                assert!(
+                    tile.rgba
+                        .chunks_exact(4)
+                        .any(|p| p[3] > 0 && (p[0] != p[1] || p[1] != p[2])),
+                    "{sample} {size}"
+                );
             }
         }
     }

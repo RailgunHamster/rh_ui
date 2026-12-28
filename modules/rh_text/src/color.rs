@@ -112,7 +112,10 @@ impl TextShapingEngine {
             let mut load = |root: &Path, entries: &[(&str, &str)]| {
                 for &(name, path) in entries {
                     let file = root.join(path);
-                    let Ok(bytes) = super::font_pack::bounded(&file, 64 * 1024 * 1024) else {
+                    // The system sbix collection on macOS exceeds 180 MiB. Never
+                    // apply this exception to caller-supplied font packs.
+                    let limit = if name == "AppleColorEmoji" { 256 } else { 64 };
+                    let Ok(bytes) = super::font_pack::bounded(&file, limit * 1024 * 1024) else {
                         continue;
                     };
                     if name == "SystemCJK" {
@@ -154,7 +157,8 @@ impl TextShapingEngine {
                     ("AppleColorEmoji", "Apple Color Emoji.ttc"),
                     ("AppleSymbols", "Apple Symbols.ttf"),
                     ("SystemCJK", "PingFang.ttc"),
-                    ("Geeza", "Geeza Pro.ttc"),
+                    ("Geeza", "GeezaPro.ttc"),
+                    ("GeezaLegacy", "Geeza Pro.ttc"),
                     ("Kohinoor", "Kohinoor.ttc"),
                 ],
             );
