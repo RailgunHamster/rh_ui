@@ -1,5 +1,6 @@
 pub mod cjk_l10n;
 mod color;
+mod colr;
 mod font_pack;
 mod international;
 #[cfg(test)]
@@ -632,6 +633,7 @@ struct FontSource {
     color: bool,
     name: String,
     has_color_outlines: bool,
+    has_colr_v1: bool,
     data: Arc<Vec<u8>>,
     system_cjk_region: Option<&'static str>,
     named_cjk_region: Option<&'static str>,
@@ -939,6 +941,10 @@ impl TextShapingEngine {
                     || face.tables().cbdt.is_some()
                     || face.tables().sbix.is_some(),
                 has_color_outlines: face.tables().colr.is_some(),
+                has_colr_v1: face
+                    .raw_face()
+                    .table(ttf_parser::Tag::from_bytes(b"COLR"))
+                    .is_some_and(|bytes| bytes.starts_with(&[0, 1])),
                 named_cjk_region: cjk_face_region(&name),
                 name,
                 data,

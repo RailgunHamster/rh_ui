@@ -324,7 +324,7 @@ fn emit_vector_text(
         weight: style.font_weight,
     };
     if atlas.engine.has_color_glyph(sg.font_index, sg.glyph_id)
-        && !atlas.engine.has_color_outlines(sg.font_index)
+        && atlas.engine.needs_color_tile(sg.font_index)
     {
         let tile = atlas.get_or_rasterize(sg.font_index, sg.glyph_id, style.font_weight);
         if tile.is_color {

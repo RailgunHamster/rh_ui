@@ -36,7 +36,7 @@
 
 `inspect_coverage` 逐字素返回 UTF-8 区间、命中的字体索引和逐字体探测结果。配合 `font_names()` 可定位范围限制、缺字、变体退回基本字形与分解表情。仅在排障时调用。字体缺少某个序列时无法保证合字，更不能保证所有 Unicode 字符都有图形。
 
-`rasterize_color_rgba` 返回直通 Alpha 的 sRGB 像素及定位信息。彩色分层使用 COLR v0 与 CPAL，位图使用 Swash 支持的彩色字形。矢量路径接收颜色分层。位图需要宿主 RGBA 纹理路径。暂不保证 COLR v1 渐变、SVG 字形或平台专用格式。小字号单色文字仍可使用 `rasterize_hinted_coverage_r8`。
+`rasterize_color_rgba` 返回直通 Alpha 的 sRGB 像素及定位信息。COLR v0 与 CPAL 支持逐层矢量绘制。COLR v1 的轮廓、裁剪、变换、三种渐变和图层合成在 CPU 上栅格化，与彩色位图共用宿主 RGBA 纹理路径。超出单字形像素或绘制预算时可能回退。SVG 字形和平台专用格式尚未覆盖。小字号单色文字仍可使用 `rasterize_hinted_coverage_r8`。
 
 ## 离线验收
 
@@ -44,6 +44,7 @@
 
 * `RH_TEXT_UCD` 目录下放置 [GraphemeBreakTest 17](https://www.unicode.org/Public/17.0.0/ucd/auxiliary/GraphemeBreakTest.txt)、[LineBreakTest 15](https://www.unicode.org/Public/15.0.0/ucd/auxiliary/LineBreakTest.txt)、[BidiTest 16](https://www.unicode.org/Public/16.0.0/ucd/BidiTest.txt) 和 [BidiCharacterTest 16](https://www.unicode.org/Public/16.0.0/ucd/BidiCharacterTest.txt)。版本对应各自依赖的数据表。断行采用数字表达式定制规则。
 * `RH_TEXT_COLOR_STRIKE` 指向 [Noto Color Emoji 固定样本](https://github.com/googlefonts/noto-emoji/blob/3f09871afd5de7289104b2feb6192f5c196af32a/2D/fonts/NotoColorEmoji.ttf)。
+* `RH_TEXT_COLR_V1` 指向 [Noto COLRv1 固定样本](https://github.com/googlefonts/noto-emoji/blob/3f09871afd5de7289104b2feb6192f5c196af32a/2D/fonts/Noto-COLRv1.ttf)。可选的 `RH_TEXT_DIAGNOSTICS` 指向已创建的诊断目录，用于保存原始 RGBA 样本。
 * `RH_TEST_CJK_TTC` 指向 Android 的 NotoSansCJK-Regular.ttc，`RH_TEST_FONT_PRESETS` 指向编辑器预设字体目录。
 
 ## 国旗后备字库

@@ -12,6 +12,12 @@ pub struct ColorGlyph {
 }
 
 impl TextShapingEngine {
+    /// Only the v0 paint model can be encoded as flat GPU vector layers.
+    pub fn needs_color_tile(&self, index: usize) -> bool {
+        self.fonts
+            .get(index)
+            .is_some_and(|f| f.has_colr_v1 || !f.has_color_outlines)
+    }
     pub fn has_color_glyph(&self, font_index: usize, glyph_id: u32) -> bool {
         let Some(f) = self.fonts.get(font_index) else {
             return false;
@@ -40,6 +46,11 @@ impl TextShapingEngine {
             return None;
         }
         let f = self.fonts.get(font_index)?;
+        if f.has_colr_v1 {
+            if let Some(image) = super::colr::render(f, glyph_id as u16, physical_px, weight) {
+                return Some(image);
+            }
+        }
         let font = swash::FontRef {
             data: &f.data,
             offset: f.swash_offset,

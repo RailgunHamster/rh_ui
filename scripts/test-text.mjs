@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 const cwd = fileURLToPath(new URL('../', import.meta.url));
 const env = { ...process.env };
-for (const key of ['RH_TEXT_UCD', 'RH_TEXT_COLOR_STRIKE', 'RH_TEST_CJK_TTC', 'RH_TEST_FONT_PRESETS']) {
+for (const key of ['RH_TEXT_UCD', 'RH_TEXT_COLOR_STRIKE', 'RH_TEXT_COLR_V1', 'RH_TEST_CJK_TTC', 'RH_TEST_FONT_PRESETS']) {
     assert(env[key], 'Missing ' + key);
     env[key] = resolve(env[key]);
     assert(statSync(env[key]).isDirectory() === ['RH_TEXT_UCD', 'RH_TEST_FONT_PRESETS'].includes(key), key);
@@ -24,6 +24,7 @@ function check(file, expected) {
     assert.equal(digest, expected, 'Unexpected fixture ' + file);
 }
 for (const [file, sha] of Object.entries(hashes)) check(resolve(env.RH_TEXT_UCD, file), sha);
+check(env.RH_TEXT_COLR_V1, 'B8E25EA68DB82F9E4D0AEE921F4420BE2BE39887BD5C893A2AD98710531F9D0C');
 check(env.RH_TEXT_COLOR_STRIKE, '15671215AB769FDC7162A045D56FD7D7E477C51B04E6B3C761D914D8FDD6CC44');
 for (const args of [['--workspace'], ['-p','rh_text','--','--include-ignored','--nocapture']]) {
     execFileSync('cargo', ['test','--offline','--locked',...args], { cwd, env, stdio:'inherit' });
