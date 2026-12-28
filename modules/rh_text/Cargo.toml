@@ -4,7 +4,15 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["svg"]
+svg = ["dep:resvg", "dep:flate2", "dep:roxmltree"]
+
 [dependencies]
+resvg = { version = "0.47", default-features = false, optional = true }
+roxmltree = { version = "0.21", optional = true }
+flate2 = { version = "1", optional = true }
+sha2 = "0.10"
 rustybuzz = "0.20.1"
 serde.workspace = true
 serde_json.workspace = true

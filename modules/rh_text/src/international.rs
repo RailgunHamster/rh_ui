@@ -312,3 +312,42 @@ impl FontSource {
         list
     }
 }
+
+impl TextShapingEngine {
+    /// Shape an end-elided label with the same font selection and kerning as a full run.
+    /// The retained prefix always ends at an extended grapheme boundary.
+    pub fn shape_ellipsized(
+        &self,
+        text: &str,
+        px: f32,
+        family: FontFamilyKind,
+        weight: u16,
+        width: f32,
+    ) -> ShapedTextResult {
+        let shape = |s: &str| self.shape_text_styled(s, px, family, weight);
+        if width.is_nan() || width <= 0. {
+            return shape("");
+        }
+        let full = shape(text);
+        if full.total_advance_x <= width {
+            return full;
+        }
+        let mut best = shape("…");
+        if best.total_advance_x > width || best.missing_glyph_count != 0 {
+            return shape("");
+        }
+        let starts: Vec<usize> = text.grapheme_indices(true).map(|(pos, _)| pos).collect();
+        let (mut lo, mut hi) = (0, starts.len());
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            let candidate = shape(&format!("{}…", &text[..starts[mid]]));
+            if candidate.total_advance_x <= width {
+                lo = mid;
+                best = candidate;
+            } else {
+                hi = mid;
+            }
+        }
+        best
+    }
+}

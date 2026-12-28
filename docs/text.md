@@ -32,13 +32,21 @@
 }
 ```
 
-文件名相对清单目录。集合中的字面按零起始编号选择，范围为十进制闭区间，空范围允许完整字符表。每包 1 至 64 个字面，每个文件最多 64 MiB，累计最多 256 MiB。无效路径、轴或字体会使整包失败。换字体后使用新的 `font_revision()` 重新布局并丢弃旧纹理。项目自行核对授权、版本和文件摘要。库不会下载字体或上传文本。
+文件名相对清单目录。集合中的字面按零起始编号选择，范围为十进制闭区间，空范围允许完整字符表。每包 1 至 256 个字面，每个文件最多 64 MiB，累计最多 256 MiB。无效路径、轴或字体会使整包失败。换字体后使用新的 `font_revision()` 重新布局并丢弃旧纹理。自定义字体授权由项目核对。库不会下载字体或上传文本。
 
 `inspect_coverage` 逐字素返回 UTF-8 区间、命中的字体索引和逐字体探测结果。配合 `font_names()` 可定位范围限制、缺字、变体退回基本字形与分解表情。仅在排障时调用。字体缺少某个序列时无法保证合字，更不能保证所有 Unicode 字符都有图形。
 
-`rasterize_color_rgba` 返回直通 Alpha 的 sRGB 像素及定位信息。COLR v0 与 CPAL 支持逐层矢量绘制。混合字体在 GPU 矢量模式下优先使用该字形已有的平面矢量层。COLR v1 的轮廓、裁剪、变换、三种渐变和图层合成在 CPU 上栅格化，与彩色位图共用宿主 RGBA 纹理路径。超出单字形像素或绘制预算时可能回退。SVG 字形和平台专用格式尚未覆盖。小字号单色文字仍可使用 `rasterize_hinted_coverage_r8`。
+`rasterize_color_rgba` 返回直通 Alpha 的 sRGB 像素及定位信息。COLR v0 与 CPAL 支持逐层矢量绘制。混合字体在 GPU 矢量模式下优先使用该字形已有的平面矢量层。COLR v1 的轮廓、裁剪、变换、三种渐变和图层合成在 CPU 上栅格化，与彩色位图共用宿主 RGBA 纹理路径。超出单字形像素或绘制预算时可能回退。默认 Cargo 功能 `svg` 支持 OpenType SVG 和 SVGZ 的静态几何、局部复用及渐变。禁止外链、脚本、图像、文本和滤镜。解压前后各限 512 KiB，每个字形最多 1,048,576 像素。小字号单色文字仍可使用 `rasterize_hinted_coverage_r8`。
+
+## 可选全球字体包
+
+在有网的准备机运行 `node scripts/font-pack.mjs OUT --download --all`。也可将 `--download` 换成 `--source DIR`，从 [Google Fonts](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl) 的对应目录读取。省略 `--all` 安装 16 个常用字体，或传入清单内的名称，例如 `NotoSans NotoSansSC NotoColorEmoji`。OUT 必须是新目录。安装器核验固定版本的 162 个可选字面和每份 OFL，随包保留许可证。运行时只需设置 `RH_TEXT_FONT_PACK` 指向 `OUT/pack.json`，无需联网。APK 和 Web 可用 `load_font_pack_with` 从宿主提供的资源加载。包内路径用正斜杠，提供 `sha256` 时在注册前校验。请保留项目自定义图标字体和私用区映射。
+
+`memory_stats()` 输出字体字节、解析缓存项数和排版缓存的逻辑载荷。排版缓存默认 8 MiB，`set_shape_cache_budget(0)` 禁用它，`trim_text_caches()` 用于系统低内存事件。这些数字不含分配器开销、GPU 和宿主。用 `shape_ellipsized` 按字素截短，保留省略号的实际宽度。
 
 ## 离线验收
+
+* `RH_TEXT_WORLD` 指向完整 162 个字体的 `OUT/pack.json`。
 
 在 Windows 安装多语种补充字体后设置以下变量，运行 `node scripts/test-text.mjs`。脚本验证语料摘要，运行工作区和包括外部样本在内的全部文字测试。缺少必需的样本会失败。数据和字体不随仓库分发。
 

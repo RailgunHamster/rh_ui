@@ -307,17 +307,29 @@ impl RichTextEditor {
         self.redo_stack.len()
     }
 
+    /// Record one user operation even when a command replaces many disjoint spans.
+    pub fn replace_document(&mut self, raw: &str) {
+        let norm = normalize_newlines(raw, self.multiline);
+        if norm == self.text {
+            return;
+        }
+        self.record_undo(EditCoalesceKind::Explicit, false);
+        self.assign_text(norm);
+    }
+    fn assign_text(&mut self, norm: String) {
+        self.ime = None;
+        self.stops = None;
+        self.text = norm;
+        self.set_selection(self.anchor_utf8, self.caret_utf8);
+    }
+
     /// Replaces text externally (e.g. initial ViewModel sync) without adding an undo entry, clamping cursor safely.
     pub fn set_text_silent(&mut self, raw: &str) {
         let norm = normalize_newlines(raw, self.multiline);
         if self.text != norm {
-            self.text = norm;
-            self.caret_utf8 =
-                snap_grapheme_boundary(&self.text, self.caret_utf8.min(self.text.len()));
-            self.anchor_utf8 =
-                snap_grapheme_boundary(&self.text, self.anchor_utf8.min(self.text.len()));
-            self.preferred_x_px = None;
-            self.flush_undo_coalesce();
+            self.undo_stack.clear();
+            self.redo_stack.clear();
+            self.assign_text(norm);
         }
     }
 
@@ -338,6 +350,7 @@ impl RichTextEditor {
     }
 
     pub fn set_selection(&mut self, anchor: usize, caret: usize) {
+        self.ime = None;
         self.anchor_utf8 = snap_grapheme_boundary(&self.text, anchor.min(self.text.len()));
         self.caret_utf8 = snap_grapheme_boundary(&self.text, caret.min(self.text.len()));
         self.preferred_x_px = None;
@@ -345,6 +358,7 @@ impl RichTextEditor {
     }
 
     pub fn select_all(&mut self) {
+        self.ime = None;
         self.anchor_utf8 = 0;
         self.caret_utf8 = self.text.len();
         self.preferred_x_px = None;
@@ -380,13 +394,27 @@ impl RichTextEditor {
 
     /// Updates live OS CJK IME pre-edit composition (`SDL_EVENT_TEXT_EDITING`) without mutating committed text.
     pub fn set_ime_composition(&mut self, comp: ImeCompositionEvent) {
+        self.flush_undo_coalesce();
         if comp.is_empty() {
             self.ime = None;
         } else {
+            let start = snap_grapheme_boundary(&comp.preedit_text, comp.cursor_utf8);
+            let end = comp
+                .cursor_utf8
+                .saturating_add(comp.selection_len)
+                .min(comp.preedit_text.len());
+            let last = snap_grapheme_boundary(&comp.preedit_text, end);
+            let end = if comp.selection_len == 0 {
+                start
+            } else if last == end {
+                end
+            } else {
+                next_grapheme_boundary(&comp.preedit_text, last)
+            };
             self.ime = Some(ImeCompositionEvent::new(
                 comp.preedit_text,
-                comp.cursor_utf8,
-                comp.selection_len,
+                start,
+                end.saturating_sub(start),
             ));
         }
     }
@@ -871,6 +899,7 @@ impl RichTextEditor {
         font_size: f32,
         line_height_mult: f32,
     ) {
+        self.ime = None;
         self.font_size = font_size.max(8.0);
         self.line_height = line_height_mult.max(1.0);
         let off = self.hit_test_offset(local_x, local_y + self.scroll_y);
@@ -963,8 +992,7 @@ impl RichTextEditor {
     /// Updates continuous mouse-drag selection caret as pointer moves across characters and lines.
     pub fn pointer_drag(&mut self, local_x: f32, local_y: f32) {
         let off = self.hit_test_offset(local_x, local_y + self.scroll_y);
-        self.caret_utf8 = off;
-        self.preferred_x_px = None;
+        self.set_selection(self.anchor_utf8, off);
     }
 
     pub fn hit_test_offset(&self, x_px: f32, y_px: f32) -> usize {
@@ -1405,5 +1433,53 @@ mod bidi_editor_tests {
         ltr.set_selection(2, 7);
         let vis_ltr = ltr.compute_visual_layout(content_rect, 15.0, 1.35);
         assert_eq!(vis_ltr.selection_rects.len(), 1);
+    }
+}
+#[cfg(test)]
+mod edit_transactions {
+    use super::*;
+    #[test]
+    fn composition_is_atomic_and_host_replacement_forgets_history() {
+        let mut ed = RichTextEditor::with_text("message", false, "a👩🏽‍💻b");
+        ed.set_selection(ed.text().len() - 1, 1);
+        ed.set_ime_composition(ImeCompositionEvent::new("e\u{301}中", 1, 2));
+        let pre = ed.ime_composition().unwrap();
+        assert_eq!((pre.cursor_utf8, pre.selection_len), (0, 3));
+        assert!(!ed.handle_key(
+            EditorNavKey::Backspace,
+            Default::default(),
+            &MemoryClipboardProvider::new()
+        ));
+        assert_eq!(ed.selected_text(), "👩🏽‍💻");
+        ed.commit_ime_text("中文");
+        assert_eq!(ed.text(), "a中文b");
+        assert!(ed.undo());
+        assert_eq!(ed.selected_text(), "👩🏽‍💻");
+        assert_eq!(ed.caret_utf8(), 1);
+        assert!(ed.redo());
+        ed.set_text_silent("a中文b");
+        assert_eq!(ed.undo_depth(), 1);
+        ed.set_ime_composition(ImeCompositionEvent::new("に", 0, 0));
+        ed.set_text_silent("different field");
+        assert!(ed.ime_composition().is_none());
+        assert!(!ed.undo() && !ed.redo());
+    }
+    #[test]
+    fn paste_delete_and_cancel_preserve_clusters() {
+        let mut ed = RichTextEditor::with_text("note", true, "A🇨🇳Z");
+        let clip = MemoryClipboardProvider::new();
+        ed.set_selection(1, ed.text().len() - 1);
+        ed.cut(&clip).unwrap();
+        assert_eq!(ed.text(), "AZ");
+        ed.paste(&clip).unwrap();
+        ed.set_ime_composition(ImeCompositionEvent::new("候选", 0, 0));
+        ed.clear_ime_composition();
+        assert_eq!(ed.undo_depth(), 2);
+        assert!(ed.handle_key(EditorNavKey::Backspace, Default::default(), &clip));
+        assert_eq!(ed.text(), "AZ");
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "A🇨🇳Z");
+        ed.insert_text("a");
+        assert!(!ed.redo());
     }
 }

@@ -5,6 +5,8 @@ mod font_pack;
 mod international;
 #[cfg(test)]
 mod international_tests;
+#[cfg(feature = "svg")]
+mod svg;
 pub use cjk_l10n::*;
 pub use color::{ColorGlyph, NOTO_FLAGS_LICENSE};
 pub use font_pack::FontInstance;
@@ -676,6 +678,7 @@ struct FontSource {
     name: String,
     has_color_outlines: bool,
     has_colr_v1: bool,
+    has_svg: bool,
     data: Arc<Vec<u8>>,
     system_cjk_region: Option<&'static str>,
     named_cjk_region: Option<&'static str>,
@@ -739,8 +742,7 @@ pub struct TextShapingEngine {
     locale_font_priority: Vec<String>,
     scale_ctx: ScaleContext,
     resolve_cache: RwLock<HashMap<(char, FontFamilyKind, u16), Option<(usize, u16, bool)>>>,
-    shape_cache:
-        RwLock<HashMap<(String, u32, FontFamilyKind, u16, Option<bool>), ShapedTextResult>>,
+    shape_cache: RwLock<ShapeCache>,
 }
 
 impl TextShapingEngine {
@@ -753,7 +755,7 @@ impl TextShapingEngine {
             locale_font_priority: Vec::new(),
             scale_ctx: ScaleContext::new(),
             resolve_cache: RwLock::new(HashMap::new()),
-            shape_cache: RwLock::new(HashMap::new()),
+            shape_cache: RwLock::new(ShapeCache::new(8 * 1024 * 1024)),
         }
     }
 
@@ -772,7 +774,12 @@ impl TextShapingEngine {
             locale_font_priority: self.locale_font_priority.clone(),
             scale_ctx: ScaleContext::new(),
             resolve_cache: RwLock::new(HashMap::new()),
-            shape_cache: RwLock::new(HashMap::new()),
+            shape_cache: RwLock::new(ShapeCache::new(
+                self.shape_cache
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .budget,
+            )),
         }
     }
 
@@ -979,7 +986,9 @@ impl TextShapingEngine {
         self.fonts
             .push(LoadedFont::from_source(Arc::new(FontSource {
                 instance: FontInstance::default(),
-                color: face.tables().colr.is_some()
+                has_svg: cfg!(feature = "svg") && face.tables().svg.is_some(),
+                color: (cfg!(feature = "svg") && face.tables().svg.is_some())
+                    || face.tables().colr.is_some()
                     || face.tables().cbdt.is_some()
                     || face.tables().sbix.is_some(),
                 has_color_outlines: face.tables().colr.is_some(),
@@ -2120,11 +2129,13 @@ impl TextShapingEngine {
         }
 
         let size_bits = font_size_px.to_bits();
-        let cache_key = (text.to_string(), size_bits, family, weight, base_rtl);
-        if let Ok(guard) = self.shape_cache.read() {
-            if let Some(hit) = guard.get(&cache_key) {
-                return hit.clone();
-            }
+        let cache_key =
+            (text.len() <= 256).then(|| (text.to_owned(), size_bits, family, weight, base_rtl));
+        if let Some(key) = cache_key.as_ref()
+            && let Ok(guard) = self.shape_cache.read()
+            && let Some(hit) = guard.map.get(key)
+        {
+            return hit.clone();
         }
 
         for item in self.items(text, family, weight, base_rtl) {
@@ -2244,13 +2255,10 @@ impl TextShapingEngine {
             fallback_glyph_count: fallback_cnt,
             missing_glyph_count: missing_cnt,
         };
-        if text.len() <= 256 {
-            if let Ok(mut guard) = self.shape_cache.write() {
-                if guard.len() >= 4096 {
-                    guard.clear();
-                }
-                guard.insert(cache_key, result.clone());
-            }
+        if let Some(key) = cache_key
+            && let Ok(mut cache) = self.shape_cache.write()
+        {
+            cache.insert(key, &result);
         }
         result
     }
@@ -3576,5 +3584,109 @@ mod tests {
                     .starts_with("notosansarabic")
             );
         }
+    }
+}
+
+type ShapeKey = (String, u32, FontFamilyKind, u16, Option<bool>);
+struct ShapeCache {
+    map: HashMap<ShapeKey, ShapedTextResult>,
+    budget: usize,
+    bytes: usize,
+    evictions: u64,
+}
+impl ShapeCache {
+    fn new(budget: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            budget,
+            bytes: 0,
+            evictions: 0,
+        }
+    }
+    fn clear(&mut self) {
+        self.map.clear();
+        self.bytes = 0;
+    }
+    fn insert(&mut self, key: ShapeKey, value: &ShapedTextResult) {
+        if self.budget == 0 || self.map.contains_key(&key) {
+            return;
+        }
+        let bytes = size_of::<(ShapeKey, ShapedTextResult)>()
+            + key.0.capacity()
+            + value.text.len()
+            + value.glyphs.len() * size_of::<ShapedGlyph>()
+            + value
+                .glyphs
+                .iter()
+                .map(|g| g.font_name.len())
+                .sum::<usize>();
+        if bytes > self.budget {
+            return;
+        }
+        if self.bytes > self.budget - bytes || self.map.len() >= 4096 {
+            self.evictions = self.evictions.saturating_add(self.map.len() as u64);
+            self.clear();
+        }
+        self.map.insert(key, value.clone());
+        self.bytes += bytes;
+    }
+}
+/// Logical resident data only. Excludes allocator bookkeeping, shared resources in
+/// other engines, GPU atlases, swash's internal scratch space and host allocations.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct TextMemoryStats {
+    pub faces: usize,
+    pub font_bytes: usize,
+    pub resolve_entries: usize,
+    pub shape_entries: usize,
+    pub shape_bytes: usize,
+    pub shape_budget: usize,
+    pub evicted_shapes: u64,
+}
+impl TextShapingEngine {
+    pub fn set_shape_cache_budget(&mut self, bytes: usize) {
+        let cache = self
+            .shape_cache
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.budget = bytes;
+        if cache.bytes > bytes {
+            cache.evictions = cache.evictions.saturating_add(cache.map.len() as u64);
+            cache.clear();
+            cache.map.shrink_to_fit();
+        }
+    }
+    pub fn memory_stats(&self) -> TextMemoryStats {
+        let resolve_entries = self
+            .resolve_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        let cache = self.shape_cache.read().unwrap_or_else(|e| e.into_inner());
+        TextMemoryStats {
+            faces: self.fonts.len(),
+            font_bytes: self.fonts.iter().map(|f| f.data.len()).sum(),
+            resolve_entries,
+            shape_entries: cache.map.len(),
+            shape_bytes: cache.bytes,
+            shape_budget: cache.budget,
+            evicted_shapes: cache.evictions,
+        }
+    }
+    /// Preserve font registrations and the revision. Intended for memory pressure events.
+    pub fn trim_text_caches(&mut self) {
+        let cache = self
+            .shape_cache
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.clear();
+        cache.map.shrink_to_fit();
+        let faces = self
+            .resolve_cache
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
+        faces.clear();
+        faces.shrink_to_fit();
+        self.scale_ctx = ScaleContext::new();
     }
 }

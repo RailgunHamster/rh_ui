@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 const cwd = fileURLToPath(new URL('../', import.meta.url));
 const env = { ...process.env };
-for (const key of ['RH_TEXT_UCD', 'RH_TEXT_COLOR_STRIKE', 'RH_TEXT_COLR_V1', 'RH_TEST_CJK_TTC', 'RH_TEST_FONT_PRESETS']) {
+for (const key of ['RH_TEXT_UCD', 'RH_TEXT_COLOR_STRIKE', 'RH_TEXT_COLR_V1', 'RH_TEST_CJK_TTC', 'RH_TEST_FONT_PRESETS','RH_TEXT_WORLD']) {
     assert(env[key], 'Missing ' + key);
     env[key] = resolve(env[key]);
     assert(statSync(env[key]).isDirectory() === ['RH_TEXT_UCD', 'RH_TEST_FONT_PRESETS'].includes(key), key);

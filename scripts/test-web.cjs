@@ -17,9 +17,19 @@ try {
     assert.equal(frame.toString('utf8',0,4),'RHF1');
     assert(frame.readUInt32LE(24)>0,'expected font glyphs');
     assert(frame.readUInt32LE(28)>0,'expected panels');
+    const diagnostics = request({op:'inspect'});
+    assert.equal(diagnostics.protocol,'RHF1');
+    assert(diagnostics.memory.faces > 0);
+    assert(diagnostics.memory.shape_bytes <= diagnostics.memory.shape_budget);
+    const tree = request({op:'accessibility'});
+    const button = tree.nodes.find(n => n.role==='button');
+    assert(button && typeof button.node==='string' && BigInt(button.node)>0n);
+    const focus = request({op:'assist',node:button.node,action:'Focus'});
+    assert.equal(focus.handled,true);
+    assert.equal(focus.focused,button.node);
     assert.equal(request({op:'click',x:24,y:24}).dispatched_command,'go');
     assert.equal(request({op:'close'}),true);
-    console.log('WASM: font, layout, draw commands and click passed.');
+    console.log('WASM: font, layout, draw commands, memory, accessibility, focus and click passed.');
 } finally {
     screens.free();
 }

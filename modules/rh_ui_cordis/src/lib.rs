@@ -24,6 +24,12 @@ enum Action {
         height: f32,
     },
     Close,
+    Inspect,
+    Accessibility,
+    Assist {
+        node: String,
+        action: rh_ui::AccessibilityAction,
+    },
     Resize {
         width: f32,
         height: f32,
@@ -208,6 +214,41 @@ impl Screens {
             Focus { id } => {
                 ui.focus_widget(id.as_deref());
                 json!(ui.ime_text_input_area())
+            }
+            Inspect => {
+                let snapshot = ui.export_accessibility_tree();
+                let issues = snapshot
+                    .audit()
+                    .into_iter()
+                    .map(|issue| json!({"node":issue.node_id.to_string(),"code":issue.code}))
+                    .collect::<Vec<_>>();
+                json!({"memory":ui.atlas.engine.memory_stats(),"issues":issues,
+                    "generation":ui.atlas.engine.font_revision().to_string(),"protocol":"RHF1"})
+            }
+            Accessibility => {
+                let tree = ui.export_accessibility_tree();
+                // JS numbers cannot round-trip all stable 64-bit identifiers.
+                let nodes = tree
+                    .nodes
+                    .iter()
+                    .map(|n| {
+                        json!({
+                            "node":n.node_id.to_string(),"parent":n.parent_id.map(|p|p.to_string()),
+                            "role":n.role,"name":n.name,"bounds":n.bounds_px,"checked":n.checked,
+                            "disabled":n.disabled,"focused":n.focused,"focusable":n.focusable,
+                            "expanded":n.expanded,"selected":n.selected,"actions":n.actions
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({"revision":tree.tree_revision.to_string(),"nodes":nodes})
+            }
+            Assist { node, action } => {
+                let node = node
+                    .parse::<u64>()
+                    .map_err(|_| "expected decimal node id")?;
+                let result = ui.perform_accessibility_action(node, action)?;
+                json!({"handled":result.handled,"node":result.node_id.to_string(),
+                    "focused":result.focused_node_id.map(|id|id.to_string())})
             }
             Key { combo } => json!(ui.dispatch_key_with_origin(&combo, InputOrigin::Human)),
             Compose {

@@ -16,7 +16,7 @@ impl TextShapingEngine {
     pub fn needs_color_tile(&self, index: usize) -> bool {
         self.fonts
             .get(index)
-            .is_some_and(|f| f.has_colr_v1 || !f.has_color_outlines)
+            .is_some_and(|f| f.has_svg || f.has_colr_v1 || !f.has_color_outlines)
     }
     pub fn has_color_glyph(&self, font_index: usize, glyph_id: u32) -> bool {
         let Some(f) = self.fonts.get(font_index) else {
@@ -29,6 +29,10 @@ impl TextShapingEngine {
             return false;
         };
         let id = ttf_parser::GlyphId(glyph_id as u16);
+        #[cfg(feature = "svg")]
+        if f.has_svg && face.glyph_svg_image(id).is_some() {
+            return true;
+        }
         face.is_color_glyph(id) || face.glyph_raster_image(id, 64).is_some()
     }
     pub fn rasterize_color_rgba(
@@ -46,6 +50,21 @@ impl TextShapingEngine {
             return None;
         }
         let f = self.fonts.get(font_index)?;
+        #[cfg(feature = "svg")]
+        if f.has_svg {
+            let face = ttf_parser::Face::parse(&f.data, f.face_index).ok()?;
+            if let Some(doc) = face.glyph_svg_image(ttf_parser::GlyphId(glyph_id as u16))
+                && let Some(tile) = super::svg::render(
+                    doc.data,
+                    glyph_id,
+                    face.units_per_em(),
+                    physical_px,
+                    doc.start_glyph_id == doc.end_glyph_id,
+                )
+            {
+                return Some(tile);
+            }
+        }
         if f.has_colr_v1 {
             if let Some(image) = super::colr::render(f, glyph_id as u16, physical_px, weight) {
                 return Some(image);

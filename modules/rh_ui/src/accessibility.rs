@@ -286,7 +286,7 @@ impl Serialize for UiSnapshotText {
 }
 
 /// Complete semantic accessibility descriptor for an active UI widget or virtualized row/header.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccessibilityNode {
     pub node_id: u64,
     pub dom_id: String,
@@ -386,4 +386,169 @@ impl AccessibilityTreeSnapshot {
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".to_string())
     }
+}
+
+/// A local audit contains numeric identifiers only. Do not serialize field values into diagnostics.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct AccessibilityIssue {
+    pub node_id: u64,
+    pub code: &'static str,
+}
+
+impl AccessibilityTreeSnapshot {
+    /// Validate parent and child edges independently of their order. Missing reverse
+    /// edges are permitted on partial snapshots. Traversal uses no recursion.
+    pub fn audit(&self) -> Vec<AccessibilityIssue> {
+        use std::collections::{HashMap, HashSet, VecDeque};
+        let mut issues = Vec::new();
+        let mut report = |node_id, code| issues.push(AccessibilityIssue { node_id, code });
+        let mut index = HashMap::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            if index.insert(n.node_id, i).is_some() {
+                report(n.node_id, "duplicate-id");
+            }
+        }
+        let mut edges = vec![Vec::new(); self.nodes.len()];
+        let mut incoming = vec![0usize; self.nodes.len()];
+        let mut seen = HashSet::new();
+        let mut link = |a: usize, b: usize| {
+            if seen.insert((a, b)) {
+                edges[a].push(b);
+                incoming[b] += 1;
+            }
+        };
+        let mut focus = None;
+        for (i, n) in self.nodes.iter().enumerate() {
+            let id = n.node_id;
+            if let Some(parent) = n.parent_id {
+                if let Some(&p) = index.get(&parent) {
+                    link(p, i)
+                } else {
+                    report(id, "missing-parent")
+                }
+            }
+            for child in &n.children_ids {
+                if let Some(&j) = index.get(child) {
+                    link(i, j);
+                    if self.nodes[j].parent_id.is_some_and(|p| p != id) {
+                        report(*child, "conflicting-parent")
+                    }
+                } else {
+                    report(id, "missing-child")
+                }
+            }
+            if [n.bounds_px, n.bounds, n.physical_bounds]
+                .iter()
+                .any(|b| b[2] < 0. || b[3] < 0. || b.iter().any(|v| !v.is_finite()))
+            {
+                report(id, "invalid-bounds")
+            }
+            if (n.focusable
+                || !n.actions.is_empty()
+                || matches!(
+                    n.role,
+                    AccessibilityRole::Button
+                        | AccessibilityRole::CheckBox
+                        | AccessibilityRole::TextInput
+                        | AccessibilityRole::Slider
+                        | AccessibilityRole::Switch
+                        | AccessibilityRole::ComboBox
+                ))
+                && n.name.trim().is_empty()
+                && n.label.as_str().trim().is_empty()
+            {
+                report(id, "missing-name")
+            }
+            if n.focused {
+                if focus.replace(id).is_some() {
+                    report(id, "multiple-focus")
+                }
+                if !n.focusable || n.disabled {
+                    report(id, "invalid-focus")
+                }
+            }
+        }
+        if let Some(id) = self.focused_node_id
+            && Some(id) != focus
+        {
+            report(id, "focus-mismatch")
+        }
+        if let Some(name) = &self.focused_id
+            && !self
+                .nodes
+                .iter()
+                .any(|n| n.focused && (&n.dom_id == name || n.id.as_str() == name))
+        {
+            report(focus.unwrap_or(0), "focus-dom-mismatch")
+        }
+        let mut queue = VecDeque::new();
+        for (i, &count) in incoming.iter().enumerate() {
+            if count == 0 {
+                queue.push_back(i)
+            }
+            if count > 1 {
+                report(self.nodes[i].node_id, "multiple-parents")
+            }
+        }
+        while let Some(i) = queue.pop_front() {
+            for &j in &edges[i] {
+                incoming[j] -= 1;
+                if incoming[j] == 0 {
+                    queue.push_back(j)
+                }
+            }
+        }
+        for (i, &count) in incoming.iter().enumerate() {
+            if count > 0 {
+                report(self.nodes[i].node_id, "cycle-or-descendant")
+            }
+        }
+        issues
+    }
+}
+
+#[test]
+fn audit_tree_without_leaking_input() {
+    let mut tree = AccessibilityTreeSnapshot {
+        focused_node_id: Some(2),
+        nodes: vec![
+            AccessibilityNode {
+                node_id: 1,
+                children_ids: vec![2],
+                ..Default::default()
+            },
+            AccessibilityNode {
+                node_id: 2,
+                parent_id: Some(1),
+                role: AccessibilityRole::TextInput,
+                name: "Search".into(),
+                value: Some("private-entry".into()),
+                focused: true,
+                focusable: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    assert!(tree.audit().is_empty());
+    tree.nodes[0].parent_id = Some(2);
+    tree.nodes[0].children_ids.push(42);
+    tree.nodes[1].name.clear();
+    tree.nodes[1].disabled = true;
+    tree.nodes[1].bounds_px[1] = f32::NAN;
+    let findings = tree.audit();
+    for code in [
+        "cycle-or-descendant",
+        "missing-name",
+        "missing-child",
+        "invalid-focus",
+        "invalid-bounds",
+    ] {
+        assert!(findings.iter().any(|f| f.code == code), "{code}");
+    }
+    assert!(
+        !serde_json::to_string(&findings)
+            .unwrap()
+            .contains("private-entry")
+    );
 }

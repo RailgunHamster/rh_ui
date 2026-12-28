@@ -299,38 +299,47 @@ impl CodeEditorState {
             return Vec::new();
         }
         let text = self.editor.text();
-        let mut out = Vec::new();
-        if self.case_sensitive {
-            let mut idx = 0usize;
-            while let Some(rel) = text[idx..].find(&self.find_query) {
-                let s = idx + rel;
-                let e = s + self.find_query.len();
-                out.push((s, e));
-                idx = e.max(s + 1);
-            }
-        } else {
-            let hay_l = text.to_lowercase();
-            let q_l = self.find_query.to_lowercase();
-            if q_l.is_empty() || hay_l.len() != text.len() {
-                // Fallback char-wise for unusual Unicode case-folding length changes
-                let mut idx = 0usize;
-                while let Some(rel) = text[idx..].find(&self.find_query) {
-                    let s = idx + rel;
-                    let e = s + self.find_query.len();
-                    out.push((s, e));
-                    idx = e.max(s + 1);
-                }
+        if self.case_sensitive || (text.is_ascii() && self.find_query.is_ascii()) {
+            let query = if self.case_sensitive {
+                self.find_query.clone()
             } else {
-                let mut idx = 0usize;
-                while let Some(rel) = hay_l[idx..].find(&q_l) {
-                    let s = idx + rel;
-                    let e = s + q_l.len();
-                    out.push((s, e));
-                    idx = e.max(s + 1);
-                }
-            }
+                self.find_query.to_ascii_lowercase()
+            };
+            let ascii;
+            let hay = if self.case_sensitive {
+                text
+            } else {
+                ascii = text.to_ascii_lowercase();
+                &ascii
+            };
+            return hay
+                .match_indices(&query)
+                .map(|(pos, m)| (pos, pos + m.len()))
+                .collect();
         }
-        out
+        // Track source boundaries. A lowercase mapping can expand (İ) or shrink (K).
+        let mut folded = String::new();
+        let mut offsets = Vec::new();
+        for (pos, ch) in text.char_indices() {
+            offsets.push((folded.len(), pos));
+            folded.extend(ch.to_lowercase());
+        }
+        offsets.push((folded.len(), text.len()));
+        let query = self
+            .find_query
+            .chars()
+            .flat_map(char::to_lowercase)
+            .collect::<String>();
+        let original = |i| {
+            offsets
+                .binary_search_by_key(&i, |p| p.0)
+                .ok()
+                .map(|j| offsets[j].1)
+        };
+        folded
+            .match_indices(&query)
+            .filter_map(|(s, m)| Some((original(s)?, original(s + m.len())?)))
+            .collect()
     }
 
     pub fn find_next(&mut self) -> Option<(usize, usize)> {
@@ -378,7 +387,7 @@ impl CodeEditorState {
         };
         let mut full = self.editor.text().to_string();
         full.replace_range(s..e, &self.replace_query);
-        self.editor.set_text_silent(&full);
+        self.editor.replace_document(&full);
         let new_caret = s + self.replace_query.len();
         self.editor.set_selection(new_caret, new_caret);
         let _ = self.find_next();
@@ -395,7 +404,7 @@ impl CodeEditorState {
         for &(s, e) in matches.iter().rev() {
             full.replace_range(s..e, &self.replace_query);
         }
-        self.editor.set_text_silent(&full);
+        self.editor.replace_document(&full);
         count
     }
 
@@ -458,7 +467,7 @@ impl CodeEditorState {
         if !changed {
             return false;
         }
-        self.editor.set_text_silent(&new_text);
+        self.editor.replace_document(&new_text);
         let ns = (sel_s as isize + delta_start).max(0) as usize;
         let ne = (sel_e as isize + delta_end).max(0) as usize;
         self.editor.set_selection(ns, ne);
@@ -1236,5 +1245,22 @@ fn is_builtin_type(lang: CodeLanguage, w: &str) -> bool {
                 | "ReadOnlySpan"
         ),
         _ => false,
+    }
+}
+#[cfg(test)]
+mod transaction_regression {
+    use super::*;
+    #[test]
+    fn unicode_replace_all_is_one_undo() {
+        let mut e = CodeEditorState::new("a", CodeLanguage::PlainText, "İA Ka");
+        e.case_sensitive = false;
+        e.find_query = "a".into();
+        e.replace_query = "国".into();
+        assert_eq!(e.replace_all(), 2);
+        assert_eq!(e.editor.text(), "İ国 K国");
+        assert!(e.editor.undo());
+        assert_eq!(e.editor.text(), "İA Ka");
+        assert!(e.editor.redo());
+        assert_eq!(e.editor.text(), "İ国 K国");
     }
 }

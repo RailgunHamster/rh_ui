@@ -9,10 +9,10 @@ const _: () = assert!(size_of::<UiSdfInstance>() == rh_ui_frame::PANEL_SIZE);
 const _: () = assert!(size_of::<UiVectorGlyphInstance>() == rh_ui_frame::GLYPH_SIZE);
 
 fn translate(packet: &UiRenderPacket, draws: &mut Vec<Draw>) -> Result<(), String> {
+    draws.clear();
     if !packet.world_panels.is_empty() || !packet.pointer_paints.is_empty() {
         return Err("world/pointer overlays need the native compositor".into());
     }
-    draws.clear();
     draws.reserve(packet.commands.len());
     let range = |first: u32, count: u32| {
         first
@@ -59,7 +59,13 @@ fn translate(packet: &UiRenderPacket, draws: &mut Vec<Draw>) -> Result<(), Strin
                 first,
                 count,
                 stencil,
-            } if !stencil.is_active() => Draw::Glyphs(range(*first, *count)?),
+            } if !stencil.is_active() => {
+                let r = range(*first, *count)?;
+                if r.end as usize > packet.vector_glyphs.len() {
+                    return Err("invalid glyph range".into());
+                }
+                Draw::Glyphs(r)
+            }
             _ => return Err(format!("unsupported Universal UI command: {cmd:?}")),
         };
         draws.push(draw);
@@ -85,5 +91,20 @@ pub fn screen_frame<'a>(
         generation: atlas.reset_generation,
         commands,
     };
+    frame.validate()?;
     Ok(frame)
+}
+#[test]
+fn screen_rejects_broken_draws_before_encoding() {
+    let mut packet = UiRenderPacket::default();
+    let mut draws = vec![Draw::Glyphs(9..10)];
+    for (first, count) in [(0, 1), (u32::MAX, 2)] {
+        packet.commands = vec![UiPassCommand::DrawVectorGlyphRange {
+            first,
+            count,
+            stencil: Default::default(),
+        }];
+        assert!(translate(&packet, &mut draws).is_err());
+        assert!(draws.is_empty());
+    }
 }
