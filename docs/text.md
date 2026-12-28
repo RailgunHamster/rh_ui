@@ -45,3 +45,7 @@
 * `RH_TEXT_UCD` 目录下放置 [GraphemeBreakTest 17](https://www.unicode.org/Public/17.0.0/ucd/auxiliary/GraphemeBreakTest.txt)、[LineBreakTest 15](https://www.unicode.org/Public/15.0.0/ucd/auxiliary/LineBreakTest.txt)、[BidiTest 16](https://www.unicode.org/Public/16.0.0/ucd/BidiTest.txt) 和 [BidiCharacterTest 16](https://www.unicode.org/Public/16.0.0/ucd/BidiCharacterTest.txt)。版本对应各自依赖的数据表。断行采用数字表达式定制规则。
 * `RH_TEXT_COLOR_STRIKE` 指向 [Noto Color Emoji 固定样本](https://github.com/googlefonts/noto-emoji/blob/3f09871afd5de7289104b2feb6192f5c196af32a/2D/fonts/NotoColorEmoji.ttf)。
 * `RH_TEST_CJK_TTC` 指向 Android 的 NotoSansCJK-Regular.ttc，`RH_TEST_FONT_PRESETS` 指向编辑器预设字体目录。
+
+## 国旗后备字库
+
+系统字体缺少完整旗帜序列时，平台后备集合还包含未修改的 [Google Noto Color Emoji Flags](https://github.com/googlefonts/noto-emoji/blob/3f09871afd5de7289104b2feb6192f5c196af32a/2D/fonts/NotoColorEmoji-flagsonly.ttf)。版权和授权元数据保留在字体中，[随附的 SIL OFL 1.1](../modules/rh_text/src/NotoColorEmoji-LICENSE.txt) 也可由宿主通过 `NOTO_FLAGS_LICENSE` 读取。字体的 SHA-256 为 `6d3b266ee9631119cd6fea9eea7ea2226874a441532e18908c5b839322f3c5dd`。

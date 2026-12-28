@@ -173,6 +173,16 @@ impl TextShapingEngine {
                 );
             }
             let _ = &mut load;
+            // Segoe UI Emoji exposes regional indicators but lacks many flag ligatures.
+            // Leave user and system faces first when they have a complete color sequence.
+            let _ = engine.add_font_bytes_styled(
+                "NotoColorEmojiFlags",
+                include_bytes!("NotoColorEmoji-flagsonly.ttf").to_vec(),
+                0,
+                FontFamilyKind::Ui,
+                400,
+                true,
+            );
             engine.fonts.into_iter().map(|f| f.source).collect()
         });
         let old = self.fonts.len();
@@ -197,3 +207,7 @@ impl TextShapingEngine {
         self.fonts.len() - old
     }
 }
+
+/// Upstream license for the unmodified Google Noto Emoji flag font.
+/// Font copyright and license metadata also remain embedded in the TTF.
+pub const NOTO_FLAGS_LICENSE: &str = include_str!("NotoColorEmoji-LICENSE.txt");

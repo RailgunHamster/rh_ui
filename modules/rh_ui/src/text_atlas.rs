@@ -138,6 +138,7 @@ pub struct GlyphCacheKey {
 
 #[derive(Clone, Debug)]
 pub struct CachedMsdfGlyph {
+    pub is_color: bool,
     pub uv_min: [f32; 2],
     pub uv_max: [f32; 2],
     /// Normalized EM quad bounds `[plane_l, plane_b, plane_r, plane_t]` (0.5-texel synchronized!)
@@ -322,6 +323,38 @@ fn emit_vector_text(
         glyph_id: sg.glyph_id,
         weight: style.font_weight,
     };
+    if atlas.engine.has_color_glyph(sg.font_index, sg.glyph_id)
+        && !atlas.engine.has_color_outlines(sg.font_index)
+    {
+        let tile = atlas.get_or_rasterize(sg.font_index, sg.glyph_id, style.font_weight);
+        if tile.is_color {
+            let [x, y] = origin;
+            let [l, b, r, t] = tile.plane_em;
+            let sz = style.font_size;
+            out.push(PositionedGlyph {
+                x0: x + l * sz,
+                y0: y - t * sz,
+                x1: x + r * sz,
+                y1: y - b * sz,
+                uv_min: tile.uv_min,
+                uv_max: tile.uv_max,
+                color_top: style.color,
+                color_bot: style.color,
+                outline_color: [0.; 4],
+                outline_width: 0.,
+                bold_bias: 0.,
+                emissive: style.emissive,
+                px_range: -1.,
+                is_coverage: false,
+                track: GlyphRenderTrack::Msdf,
+                vector_curve_offset: 0,
+                vector_stem_offset: 0,
+                vector_meta_em_ppem: 0,
+                vector_flags: 0,
+            });
+            return;
+        }
+    }
     let vectors = &mut atlas.vector_atlas;
     let fill = vectors.encode(&mut atlas.engine, key, 0);
     let size = style.font_size.max(1.);
@@ -494,6 +527,67 @@ impl MsdfGlyphAtlas {
         self.dirty_version = next_atlas_upload_version();
     }
 
+    // Native color bitmaps share the RGBA atlas with MSDF. A negative px_range
+    // identifies sRGB + straight alpha. Rasterize once per cell, not once per draw.
+    fn color_cell(
+        &mut self,
+        key: GlyphCacheKey,
+        cell_index: u32,
+        ax: u32,
+        ay: u32,
+    ) -> Option<CachedMsdfGlyph> {
+        if !self.engine.has_color_glyph(key.font_index, key.glyph_id) {
+            return None;
+        }
+        let mut ppem = (self.cell_px - 2) as f32;
+        for _ in 0..3 {
+            let image =
+                self.engine
+                    .rasterize_color_rgba(key.font_index, key.glyph_id, ppem, key.weight)?;
+            let extent = image.width.max(image.height);
+            if extent > self.cell_px - 2 {
+                ppem = (ppem * (self.cell_px - 2) as f32 / extent as f32)
+                    .floor()
+                    .max(1.);
+                continue;
+            }
+            let stride = (image.width * 4) as usize;
+            // Transparent padding keeps neighboring cells out of the bilinear footprint.
+            for row in 0..image.height + 2 {
+                let dst = (((ay + row) * self.width + ax) * 4) as usize;
+                self.rgba_pixels[dst..dst + stride + 8].fill(0);
+                if row > 0 && row <= image.height {
+                    let src = (row - 1) as usize * stride;
+                    self.rgba_pixels[dst + 4..dst + 4 + stride]
+                        .copy_from_slice(&image.rgba[src..src + stride]);
+                }
+            }
+            self.dirty_version = next_atlas_upload_version();
+            let l = image.left_px as f32;
+            let t = image.top_px as f32;
+            return Some(CachedMsdfGlyph {
+                uv_min: [
+                    (ax + 1) as f32 / self.width as f32,
+                    (ay + 1) as f32 / self.height as f32,
+                ],
+                uv_max: [
+                    (ax + image.width + 1) as f32 / self.width as f32,
+                    (ay + image.height + 1) as f32 / self.height as f32,
+                ],
+                plane_em: [
+                    l / ppem,
+                    (t - image.height as f32) / ppem,
+                    (l + image.width as f32) / ppem,
+                    t / ppem,
+                ],
+                has_outline: true,
+                is_color: true,
+                cell_index,
+            });
+        }
+        None
+    }
+
     pub fn get_or_rasterize(
         &mut self,
         font_index: usize,
@@ -536,6 +630,11 @@ impl MsdfGlyphAtlas {
         let ax = col * self.cell_px;
         let ay = row * self.cell_px;
 
+        if let Some(entry) = self.color_cell(key, cell_index, ax, ay) {
+            self.cache.insert(key, entry.clone());
+            self.lru.push_back(key);
+            return entry;
+        }
         let entry = match self.engine.rasterize_msdf_glyph_rgba(
             font_index,
             glyph_id,
@@ -556,6 +655,7 @@ impl MsdfGlyphAtlas {
                 let inv_w = 1.0 / self.width as f32;
                 let inv_h = 1.0 / self.height as f32;
                 CachedMsdfGlyph {
+                    is_color: false,
                     uv_min: [(ax as f32 + 0.5) * inv_w, (ay as f32 + 0.5) * inv_h],
                     uv_max: [
                         ((ax + self.cell_px) as f32 - 0.5) * inv_w,
@@ -567,6 +667,7 @@ impl MsdfGlyphAtlas {
                 }
             }
             Err(_) => CachedMsdfGlyph {
+                is_color: false,
                 uv_min: [0.0, 0.0],
                 uv_max: [0.0, 0.0],
                 plane_em: [0.0; 4],
@@ -863,6 +964,7 @@ impl SdfR8GlyphAtlas {
                 let inv_w = 1.0 / self.width as f32;
                 let inv_h = 1.0 / self.height as f32;
                 CachedMsdfGlyph {
+                    is_color: false,
                     uv_min: [(ax as f32 + 0.5) * inv_w, (ay as f32 + 0.5) * inv_h],
                     uv_max: [
                         ((ax + self.cell_px) as f32 - 0.5) * inv_w,
@@ -874,6 +976,7 @@ impl SdfR8GlyphAtlas {
                 }
             }
             Err(_) => CachedMsdfGlyph {
+                is_color: false,
                 uv_min: [0.0, 0.0],
                 uv_max: [0.0, 0.0],
                 plane_em: [0.0; 4],
@@ -1713,7 +1816,9 @@ pub fn layout_rich_text_v2(
                         let cur_base_y = (line_y_px as f32 + baseline_off_px) * inv_scale;
 
                         let mut emitted_primary = false;
-                        if use_gpu_vector {
+                        if use_gpu_vector
+                            || atlas.engine.has_color_glyph(sg.font_index, sg.glyph_id)
+                        {
                             let mut anim_dx = 0.0f32;
                             let mut anim_dy = 0.0f32;
                             if style.wave_amp > 0.0 {
@@ -2298,7 +2403,7 @@ pub fn layout_vertical_rl_glyphs(
                 let cur_base_y = pen_y + baseline_off_px * inv_scale;
 
                 let mut emitted_primary = false;
-                if use_gpu_vector {
+                if use_gpu_vector || atlas.engine.has_color_glyph(sg.font_index, sg.glyph_id) {
                     let axis_aligned =
                         allow_coverage_track && style.wave_amp <= 0.001 && style.shake_amp <= 0.001;
                     let y = if axis_aligned {
@@ -2433,6 +2538,32 @@ pub fn layout_vertical_rl_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgba_atlas_keeps_the_flag_strike_across_cache_hits() {
+        let mut engine = TextShapingEngine::new_empty();
+        engine.install_platform_fallbacks();
+        let mut atlas = MsdfGlyphAtlas::with_engine(256, 48, engine);
+        let run = atlas.engine.shape_text("🇨🇳", 30.);
+        assert_eq!(run.glyphs.len(), 1);
+        let g = &run.glyphs[0];
+        let tile = atlas.get_or_rasterize(g.font_index, g.glyph_id, 400);
+        assert!(tile.is_color);
+        let revision = atlas.dirty_version;
+        assert_eq!(
+            atlas
+                .get_or_rasterize(g.font_index, g.glyph_id, 400)
+                .cell_index,
+            tile.cell_index
+        );
+        assert_eq!(revision, atlas.dirty_version);
+        let count = atlas
+            .rgba_pixels
+            .chunks_exact(4)
+            .filter(|p| p[0] > 155 && p[1] < 110 && p[2] < 100 && p[3] > 155)
+            .count();
+        assert!(count > 60);
+    }
 
     #[cfg(windows)]
     #[test]

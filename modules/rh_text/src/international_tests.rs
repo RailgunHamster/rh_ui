@@ -95,7 +95,7 @@ fn windows_multiscript_visual_order_fallback_and_colors() {
         .map(|g| mixed[g.cluster as usize..].chars().next().unwrap())
         .collect();
     assert_eq!(logical.iter().collect::<String>(), "ABC 123 גבא X");
-    for emoji in ["😀", "✈️", "👩🏽‍💻", "❤️"] {
+    for emoji in ["😀", "✈️", "👩🏽‍💻", "❤️", "🇨🇳"] {
         let run = e.shape_text(emoji, 32.);
         assert_eq!(run.missing_glyph_count, 0);
         assert_eq!(run.glyphs.len(), 1, "{emoji}: {:?}", run.glyphs);

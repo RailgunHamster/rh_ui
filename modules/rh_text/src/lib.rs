@@ -5,7 +5,7 @@ mod international;
 #[cfg(test)]
 mod international_tests;
 pub use cjk_l10n::*;
-pub use color::ColorGlyph;
+pub use color::{ColorGlyph, NOTO_FLAGS_LICENSE};
 pub use font_pack::FontInstance;
 pub use international::{ClusterCoverage, Coverage, DirectionalRun, directional_runs};
 pub mod gpu_vector;
