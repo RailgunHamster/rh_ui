@@ -36,7 +36,7 @@
 
 `inspect_coverage` 逐字素返回 UTF-8 区间、命中的字体索引和逐字体探测结果。配合 `font_names()` 可定位范围限制、缺字、变体退回基本字形与分解表情。仅在排障时调用。字体缺少某个序列时无法保证合字，更不能保证所有 Unicode 字符都有图形。
 
-`rasterize_color_rgba` 返回直通 Alpha 的 sRGB 像素及定位信息。COLR v0 与 CPAL 支持逐层矢量绘制。COLR v1 的轮廓、裁剪、变换、三种渐变和图层合成在 CPU 上栅格化，与彩色位图共用宿主 RGBA 纹理路径。超出单字形像素或绘制预算时可能回退。SVG 字形和平台专用格式尚未覆盖。小字号单色文字仍可使用 `rasterize_hinted_coverage_r8`。
+`rasterize_color_rgba` 返回直通 Alpha 的 sRGB 像素及定位信息。COLR v0 与 CPAL 支持逐层矢量绘制。混合字体在 GPU 矢量模式下优先使用该字形已有的平面矢量层。COLR v1 的轮廓、裁剪、变换、三种渐变和图层合成在 CPU 上栅格化，与彩色位图共用宿主 RGBA 纹理路径。超出单字形像素或绘制预算时可能回退。SVG 字形和平台专用格式尚未覆盖。小字号单色文字仍可使用 `rasterize_hinted_coverage_r8`。
 
 ## 离线验收
 

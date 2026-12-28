@@ -323,8 +323,11 @@ fn emit_vector_text(
         glyph_id: sg.glyph_id,
         weight: style.font_weight,
     };
-    if atlas.engine.has_color_glyph(sg.font_index, sg.glyph_id)
-        && atlas.engine.needs_color_tile(sg.font_index)
+    // Mixed COLR tables may carry both vector layers and a v1 graph.
+    // Preserve the vector backend for glyphs with usable flat layers.
+    let fill = atlas.vector_atlas.encode(&mut atlas.engine, key, 0);
+    if !atlas.vector_atlas.colors.contains_key(&key)
+        && atlas.engine.has_color_glyph(sg.font_index, sg.glyph_id)
     {
         let tile = atlas.get_or_rasterize(sg.font_index, sg.glyph_id, style.font_weight);
         if tile.is_color {
@@ -356,7 +359,6 @@ fn emit_vector_text(
         }
     }
     let vectors = &mut atlas.vector_atlas;
-    let fill = vectors.encode(&mut atlas.engine, key, 0);
     let size = style.font_size.max(1.);
     let stroke = if style.outline_width > 0.001 && style.outline_color[3] > 0. && fill.has_outline {
         // RHSS stores width as 0.08 per logical px. Normalize to the same units as the curves.
@@ -2589,6 +2591,47 @@ mod tests {
                 .filter_map(|(_, c)| *c)
                 .collect();
             assert!(colors.len() >= 3, "{sample} missing distinct layers");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editor_mixed_colr_keeps_vectors_and_flag_tiles_on_repeat() {
+        let mut engine = TextShapingEngine::new_empty();
+        engine.install_platform_fallbacks();
+        let mut atlas = MsdfGlyphAtlas::with_engine(256, 48, engine);
+        let spans = parse_rich_spans_styled("😀🇨🇳", [1.; 4], 30., FontFamilyKind::Ui, 400, 0.);
+        let RichSegment::Text { style, .. } = &spans[0] else {
+            panic!("text span")
+        };
+        for _ in 0..2 {
+            let run = atlas.engine.shape_text("😀🇨🇳", 30.);
+            assert_eq!(run.glyphs.len(), 2);
+            let mut out = vec![];
+            emit_vector_text(
+                &mut atlas,
+                &mut out,
+                &run.glyphs[0],
+                style,
+                [0.; 2],
+                30.,
+                1.,
+                true,
+            );
+            assert!(out.len() > 2 && out.iter().all(|g| g.vector_meta_em_ppem != 0));
+            out.clear();
+            emit_vector_text(
+                &mut atlas,
+                &mut out,
+                &run.glyphs[1],
+                style,
+                [30., 0.],
+                30.,
+                1.,
+                true,
+            );
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].px_range, -1.);
         }
     }
 
