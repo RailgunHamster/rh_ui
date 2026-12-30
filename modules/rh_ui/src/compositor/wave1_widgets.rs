@@ -2253,7 +2253,7 @@ impl UniversalUiRuntime {
             let has_icon_gutter = lvl
                 .items
                 .iter()
-                .any(|it| !it.separator && it.icon.is_some());
+                .any(|it| !it.is_rule() && it.icon.is_some());
             let has_check_gutter = lvl
                 .items
                 .iter()
@@ -2290,7 +2290,7 @@ impl UniversalUiRuntime {
                 UiStencilState::default(),
             );
             for (ii, (it, ir)) in lvl.items.iter().zip(&lvl.item_rects).enumerate() {
-                if it.separator {
+                if it.is_rule() {
                     let sep_inset_x = snap_dp_to_physical_px(m.margin_x - 1.6, s);
                     let sep_y = snap_dp_to_physical_px(
                         ir[1] + ((ir[3] * s - m.sep_content_h * s) * 0.5).floor().max(0.0) / s,
@@ -2316,7 +2316,8 @@ impl UniversalUiRuntime {
                     );
                     continue;
                 }
-                let hovered = lvl.hovered_index == Some(ii) && !it.disabled;
+                let actionable = !it.disabled && !it.separator;
+                let hovered = lvl.hovered_index == Some(ii) && actionable;
                 if hovered {
                     let hov_rect = snap_rect_dp(
                         [
@@ -2337,7 +2338,9 @@ impl UniversalUiRuntime {
                         UiStencilState::default(),
                     );
                 }
-                let tcol = if it.disabled {
+                let tcol = if it.separator {
+                    [0.63, 0.66, 0.72, 1.0]
+                } else if it.disabled {
                     [101.0 / 255.0, 101.0 / 255.0, 101.0 / 255.0, 1.0]
                 } else if hovered {
                     [0.96, 0.96, 0.96, 1.0]
@@ -2654,13 +2657,13 @@ impl UniversalUiRuntime {
                 };
                 let minfo = ComputedNodeInfo {
                     id: mid.clone(),
-                    tag: "MenuItem".into(),
+                    tag: if it.separator { "MenuHeading" } else { "MenuItem" }.into(),
                     rect: *ir,
                     hot_rect: *ir,
                     clip_rect: full_clip,
                     world_transform: Mat4::IDENTITY.cols,
-                    pointer_events: !it.disabled,
-                    on_click: if !it.disabled {
+                    pointer_events: actionable,
+                    on_click: if actionable {
                         it.command.clone()
                     } else {
                         None

@@ -500,6 +500,14 @@ pub struct ContextMenuItem {
     pub submenu: Vec<ContextMenuItem>,
 }
 
+impl ContextMenuItem {
+    /// Only an empty separator is a horizontal rule. A section title is laid out as
+    /// text, but remains a separator for navigation, command dispatch and hit testing.
+    pub(crate) fn is_rule(&self) -> bool {
+        self.separator && self.label.trim().is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OpenContextMenuLevel {
     pub items: Vec<ContextMenuItem>,
@@ -845,7 +853,7 @@ impl OpenContextMenuState {
         let mut total_h = m.popup_margin * 2.0;
         let mut item_heights = Vec::with_capacity(items.len());
         for (index, it) in items.iter().enumerate() {
-            let content_h = if it.separator {
+            let content_h = if it.is_rule() {
                 m.sep_content_h
             } else {
                 let is_small_ic = matches!(

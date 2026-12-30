@@ -1742,6 +1742,44 @@ fn show_wire_menu(ui: &mut UniversalUiRuntime, payload: serde_json::Value) -> Ui
 }
 
 #[test]
+fn titled_menu_separator_paints_text_without_a_command() {
+    let mut ui = UniversalUiRuntime::new(1280.0, 720.0);
+    ui.register_dynamic_atlas_icon_rgba("group", 8, 8, &[255; 256])
+        .unwrap();
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        ui.dpi_scale = scale;
+        let frame = show_wire_menu(
+            &mut ui,
+            serde_json::json!({"x": 24.0 * scale, "items": [
+                {"id":"rule","separator":true,"label":""},
+                {"id":"section","separator":true,"icon":"group","label":"Mesh settings",
+                 "command":"must.not.fire"},
+                {"id":"pick","label":"","command":"select"}
+            ]}),
+        );
+        let menu = ui.open_context_menu.as_ref().unwrap();
+        let rows = &menu.levels[0].item_rects;
+        assert!(rows[1][3] > rows[0][3]);
+        let center = |i: usize| (rows[i][0] + rows[i][2] / 2.0, rows[i][1] + rows[i][3] / 2.0);
+        for i in [0, 1] {
+            let (x, y) = center(i);
+            assert!(menu.hit_test_item(x, y).is_none());
+        }
+        let (x, y) = center(2);
+        assert_eq!(menu.hit_test_item(x, y).unwrap().id, "pick");
+        assert_eq!(frame.atlas_quads.len(), 1);
+        let glyphs = frame.msdf_glyphs.len() + frame.sdf_r8_glyphs.len()
+            + frame.coverage_glyphs.len() + frame.vector_glyphs.len();
+        assert!(glyphs > 0, "no section text at {scale}x");
+        let heading = frame.nodes.iter().find(|n| n.id == "section").unwrap();
+        assert_eq!(heading.text.as_deref(), Some("Mesh settings"));
+        assert_eq!(heading.tag, "MenuHeading");
+        assert!(!heading.pointer_events && heading.on_click.is_none());
+        assert!(!frame.nodes.iter().any(|n| n.id == "rule"));
+    }
+}
+
+#[test]
 fn menu_icon_rows_split_physical_spacing_before_centering() {
     let mut ui = UniversalUiRuntime::new(1600.0, 900.0);
     for name in ["marker", "gd_ico_tree_arrow_down"] {
