@@ -516,6 +516,53 @@ pub struct OpenContextMenuLevel {
     pub hovered_index: Option<usize>,
 }
 
+impl OpenContextMenuLevel {
+    // Keep one set of row positions for paint, hit testing and submenu anchors.
+    // The offset is recoverable from the first row, including after serde round trips.
+    pub(crate) fn row_clip(&self, scale: f32) -> [f32; 4] {
+        let pad = ContextMenuMetrics::for_dpi(scale).popup_margin;
+        let [x, y, w, h] = self.rect;
+        [x, y + pad, w, (h - 2.0 * pad).max(0.0)]
+    }
+
+    pub(crate) fn scroll_extents(&self, scale: f32) -> (f32, f32) {
+        let (Some(first), Some(last)) = (self.item_rects.first(), self.item_rects.last()) else {
+            return (0.0, 0.0);
+        };
+        let [_, top, _, height] = self.row_clip(scale);
+        let extent = snap_dp_to_physical_px(last[1] + last[3] - first[1] - height, scale).max(0.0);
+        let offset = snap_dp_to_physical_px(top - first[1], scale).clamp(0.0, extent);
+        (offset, extent)
+    }
+
+    pub(crate) fn scroll_by(&mut self, delta: f32, scale: f32) -> bool {
+        let (offset, extent) = self.scroll_extents(scale);
+        let next = snap_dp_to_physical_px((offset + delta).clamp(0.0, extent), scale);
+        if next == offset {
+            return false;
+        }
+        for row in &mut self.item_rects {
+            row[1] = snap_dp_to_physical_px(row[1] + (offset - next), scale);
+        }
+        true
+    }
+
+    pub(crate) fn reveal_row(&mut self, index: usize, scale: f32) {
+        let [_, top, _, height] = self.row_clip(scale);
+        let [_, y, _, h] = self.item_rects[index];
+        let delta = if y < top { y - top } else { (y + h - top - height).max(0.0) };
+        self.scroll_by(delta, scale);
+    }
+
+    fn row_at(&self, y: f32, scale: f32) -> Option<usize> {
+        let [_, top, _, height] = self.row_clip(scale);
+        if y < top || y >= top + height {
+            return None;
+        }
+        self.item_rects.iter().position(|r| y >= r[1] && y < r[1] + r[3])
+    }
+}
+
 /// Shared physical-pixel-quantized layout metrics for `<ContextMenu>` across any `dpi_scale`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContextMenuMetrics {
@@ -779,6 +826,7 @@ impl OpenContextMenuState {
                 break;
             };
             parent.hovered_index = Some(ii);
+            parent.reveal_row(ii, dpi_scale);
             let ir = parent.item_rects[ii];
             let pr = parent.rect;
             let sub_items = parent.items[ii].submenu.clone();
@@ -977,9 +1025,7 @@ impl OpenContextMenuState {
                 && px <= lvl.rect[0] + lvl.rect[2]
                 && py <= lvl.rect[1] + lvl.rect[3]
             {
-                if let Some((ii, _)) = lvl.item_rects.iter().enumerate().find(|(_, r)| {
-                    px >= r[0] && py >= r[1] && px <= r[0] + r[2] && py <= r[1] + r[3]
-                }) {
+                if let Some(ii) = lvl.row_at(py, self.dpi_scale) {
                     matched_level = Some((li, ii));
                 }
                 break;
@@ -1018,16 +1064,8 @@ impl OpenContextMenuState {
                 && px <= lvl.rect[0] + lvl.rect[2]
                 && py <= lvl.rect[1] + lvl.rect[3]
             {
-                for (ii, ir) in lvl.item_rects.iter().enumerate() {
-                    if px >= ir[0] && py >= ir[1] && px <= ir[0] + ir[2] && py <= ir[1] + ir[3] {
-                        let it = &lvl.items[ii];
-                        if !it.separator && !it.disabled {
-                            return Some(it.clone());
-                        }
-                        return None;
-                    }
-                }
-                return None;
+                let it = &lvl.items[lvl.row_at(py, self.dpi_scale)?];
+                return (!it.separator && !it.disabled).then(|| it.clone());
             }
         }
         None

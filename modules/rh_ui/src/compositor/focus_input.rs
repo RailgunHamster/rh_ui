@@ -1,6 +1,70 @@
 use super::*;
 
 impl UniversalUiRuntime {
+    fn navigate_context_menu(&mut self, key: &str) -> Option<String> {
+        let menu = self.open_context_menu.as_mut()?;
+        let level = menu.levels.last_mut()?;
+        let current = level.hovered_index;
+        let scale = menu.dpi_scale;
+        let count = level.items.len();
+        let mut command = "ui.context_menu.navigate".to_string();
+        match key {
+            "home" | "end" | "up" | "arrowup" | "down" | "arrowdown" => {
+                let back = matches!(key, "end" | "up" | "arrowup");
+                let start = match key {
+                    "home" => 0,
+                    "end" => count.saturating_sub(1),
+                    _ if back => current.unwrap_or(count) + count.saturating_sub(1),
+                    _ => current.map_or(0, |i| i + 1),
+                };
+                let next = (0..count)
+                    .map(|i| if back { (start + count - i) % count } else { (start + i) % count })
+                    .find(|&i| !level.items[i].disabled && !level.items[i].separator);
+                level.hovered_index = next;
+                if let Some(i) = next {
+                    level.reveal_row(i, scale);
+                }
+            }
+            "arrowleft" | "left" => {
+                if menu.levels.len() > 1 {
+                    menu.levels.pop();
+                }
+            }
+            "arrowright" | "right" | "enter" | "return" => {
+                if let Some(i) = current.filter(|&i| !level.items[i].disabled && !level.items[i].separator) {
+                    let item = &level.items[i];
+                    if !item.submenu.is_empty() {
+                        level.reveal_row(i, scale);
+                        let [x, y, w, h] = level.item_rects[i];
+                        let depth = menu.levels.len();
+                        menu.update_indented_hover(
+                            x + w * 0.5, y + h * 0.5, self.env.viewport_w, self.env.viewport_h,
+                            &mut self.menu_indents,
+                        );
+                        if let Some(child) = menu.levels.get_mut(depth) {
+                            child.hovered_index = child.items.iter().position(|it| !it.disabled && !it.separator);
+                            if let Some(first) = child.hovered_index {
+                                child.reveal_row(first, scale);
+                            }
+                        }
+                    } else if matches!(key, "enter" | "return") {
+                        command = item.command.clone().unwrap_or_else(|| format!("ui.context_menu.select:{}", item.id));
+                        self.push_widget_event(command.clone());
+                        self.open_context_menu = None;
+                        self.view_model.strings.remove("__rh.context_menu_json");
+                        self.last_context_menu_json_hash = None;
+                    }
+                }
+            }
+            _ => return None,
+        }
+        // A stationary mouse is sampled every frame. Only real motion should
+        // replace keyboard focus or reopen a submenu after Left.
+        self.wait_for_menu_motion = Some(self.human_cursor);
+        self.invalidate_ui_state();
+        Some(command)
+    }
+
     /// Dispatches a keyboard combo directly into the UI shortcut bus tagged with `InputOrigin`
     /// without spoofing OS hardware device IDs or moving the system mouse cursor (`RL-G01`).
     pub fn dispatch_key_with_origin(
@@ -133,6 +197,17 @@ impl UniversalUiRuntime {
                     accepted: true,
                 };
             }
+        }
+
+        if let Some(command) = self.navigate_context_menu(&norm_low) {
+            return KeyDispatchReceipt {
+                key_combo: norm.into(),
+                origin,
+                cursor_moved: false,
+                focused_id: self.focused_id.clone(),
+                matched_command: Some(command),
+                accepted: true,
+            };
         }
 
         // Open ComboBox keyboard navigation (Up / Down / Enter)
@@ -2322,6 +2397,22 @@ impl UniversalUiRuntime {
         };
         if wheel_y.abs() <= 1e-4 {
             return false;
+        }
+        if let Some(menu) = &mut self.open_context_menu {
+            let scale = menu.dpi_scale;
+            if let Some(index) = menu.levels.iter().rposition(|level| {
+                let [x, y, w, h] = level.rect;
+                px >= x && py >= y && px <= x + w && py <= y + h
+            }) {
+                if wheel_y.is_finite() && menu.levels[index].scroll_by(-wheel_y * 28.0, scale) {
+                    menu.levels.truncate(index + 1);
+                    menu.levels[index].hovered_index = None;
+                    self.wait_for_menu_motion = Some([px, py]);
+                    self.invalidate_ui_state();
+                }
+                // Consume the event at both limits; the scene below must not zoom.
+                return true;
+            }
         }
         if let Some(ref mut combo) = self.open_combo_box {
             let pr = combo.popover_rect;

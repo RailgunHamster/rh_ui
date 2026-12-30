@@ -125,7 +125,7 @@ impl UniversalUiRuntime {
 
         // 2a. Global cascading ContextMenu popover on top of UI!
         if let Some(menu) = self.open_context_menu.clone() {
-            self.wait_for_menu_motion = false;
+            self.wait_for_menu_motion = None;
             if menu.contains_point(px, py) {
                 if let Some(it) = menu.hit_test_item(px, py) {
                     if it.submenu.is_empty() {
@@ -755,10 +755,10 @@ impl UniversalUiRuntime {
         self.human_cursor = [px, py];
         self.human_hover_id = hit.clone();
         if let Some(ref mut menu) = self.open_context_menu {
-            let [x, y] = menu.anchor_pos;
-            let moved = (px - x).abs().max((py - y).abs()) * menu.dpi_scale >= 0.5;
-            if !self.wait_for_menu_motion || moved {
-                self.wait_for_menu_motion = false;
+            if self.wait_for_menu_motion.is_none_or(|[x, y]| {
+                (px - x).abs().max((py - y).abs()) * menu.dpi_scale >= 0.5
+            }) {
+                self.wait_for_menu_motion = None;
                 menu.update_indented_hover(
                     px,
                     py,

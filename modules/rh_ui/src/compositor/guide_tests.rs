@@ -1569,6 +1569,94 @@ fn shared_guide_hit_rect_and_text_survive_replacement() {
     );
 }
 
+fn overflowing_menu(scale: f32) -> UniversalUiRuntime {
+    let mut ui = UniversalUiRuntime::new(640.0, 320.0);
+    ui.dpi_scale = scale;
+    let mut rows: Vec<_> = (0..36).map(|i| serde_json::json!({
+        "id":format!("item{i}"),"label":format!("Option {i}"),"command":format!("choose.{i}")
+    })).collect();
+    rows[34]["disabled"] = true.into();
+    rows[33]["separator"] = true.into();
+    show_wire_menu(&mut ui, serde_json::json!({"x":16,"y":80,"items":rows}));
+    ui
+}
+
+#[test]
+fn overflowing_menu_wheel_reveals_a_whole_clickable_last_row() {
+    for scale in [1.0, 1.25, 1.5, 2.5] {
+        let mut ui = overflowing_menu(scale);
+        let mut frame = UiRenderPacket::default();
+        ui.emit_context_menu_popover(&mut frame);
+        assert!(!frame.nodes.iter().any(|n| n.id == "item35"));
+        let [x, y, w, h] = ui.open_context_menu.as_ref().unwrap().levels[0].rect;
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        assert!(ui.handle_wheel(cx, cy, -100.0));
+        assert!(ui.handle_wheel(cx, cy, -1.0), "wheel at limit must not zoom the scene");
+        let mut frame = UiRenderPacket::default();
+        ui.emit_context_menu_popover(&mut frame);
+        assert!(!frame.nodes.iter().any(|n| n.id == "item0"));
+        let last = frame.nodes.iter().find(|n| n.id == "item35").unwrap();
+        let [_, top, _, row_height] = last.hot_rect;
+        let clip = frame.sdf_instances.last().unwrap().clip_rect;
+        assert!(clip[0] <= x && clip[2] >= x + w - 0.01);
+        assert!(clip[1] <= top && clip[3] >= top + row_height - 0.01);
+        assert!(top > y && top + row_height <= y + h && top + row_height <= 320.0);
+        let hit = ui.hit_test_click(cx, top + row_height * 0.5);
+        assert!(hit.blocked_3d_scene);
+        assert_eq!(hit.dispatched_command.as_deref(), Some("choose.35"));
+        assert!(ui.open_context_menu.is_none());
+    }
+}
+
+#[test]
+fn overflowing_menu_navigation_skips_disabled_and_headings() {
+    let mut ui = overflowing_menu(1.25);
+    for (key, index) in [("End",35),("Up",32),("Home",0),("ArrowUp",35)] {
+        assert!(ui.dispatch_key_with_origin(key, InputOrigin::Human).accepted);
+        let level = &ui.open_context_menu.as_ref().unwrap().levels[0];
+        assert_eq!(level.hovered_index, Some(index));
+        let r = level.item_rects[index];
+        assert!(r[1] >= level.rect[1] && r[1] + r[3] <= level.rect[1] + level.rect[3]);
+    }
+    let receipt = ui.dispatch_key_with_origin("Enter", InputOrigin::Human);
+    assert_eq!(receipt.matched_command.as_deref(), Some("choose.35"));
+    assert!(ui.open_context_menu.is_none());
+}
+
+#[test]
+fn menu_only_keys_preserve_selection_until_real_pointer_motion() {
+    let mut ui = overflowing_menu(1.25);
+    ui.update_hover(45.0, 70.0);
+    let key = |ui: &mut UniversalUiRuntime, name: &str| {
+        ui.handle_text_input(&format!("__rh_key:Menu.{name}:false:false:false"))
+    };
+    assert!(key(&mut ui, "End").is_some());
+    ui.update_hover(45.0, 70.0);
+    assert_eq!(ui.open_context_menu.as_ref().unwrap().levels[0].hovered_index, Some(35));
+    assert!(key(&mut ui, "Active").is_some());
+    assert!(key(&mut ui, "Delete").is_some());
+    assert!(ui.drain_widget_events().is_empty());
+    assert_eq!(key(&mut ui, "Return").unwrap().1, "choose.35");
+    assert_eq!(ui.drain_widget_events(), ["choose.35"]);
+    assert!(key(&mut ui, "Active").is_none());
+    assert!(key(&mut ui, "End").is_none());
+    assert!(key(&mut ui, "Return").is_none());
+    assert!(ui.drain_widget_events().is_empty());
+}
+
+#[test]
+fn menu_only_keys_follow_submenus_without_dispatching_the_parent() {
+    let mut ui = bottom_edge_menu();
+    for (key, depth) in [("Down", 1), ("Right", 2), ("Left", 1), ("Enter", 2)] {
+        assert!(ui.handle_text_input(&format!("__rh_key:Menu.{key}:0:0:0")).is_some());
+        assert_eq!(ui.open_context_menu.as_ref().unwrap().levels.len(), depth);
+        assert!(ui.drain_widget_events().is_empty());
+    }
+    assert!(ui.handle_text_input("__rh_key:Menu.Enter:0:0:0").is_some());
+    assert_eq!(ui.drain_widget_events(), ["show.details"]);
+}
+
 fn bottom_edge_menu() -> UniversalUiRuntime {
     let mut ui = UniversalUiRuntime::new(800.0, 640.0);
     ui.dpi_scale = 1.0;

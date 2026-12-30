@@ -196,7 +196,7 @@ impl UniversalUiRuntime {
         let cov_atlas = &mut self.coverage_atlas;
         // A release at the opening location is not a request to expand
         // whichever row ended up under the cursor after viewport clamping.
-        self.wait_for_menu_motion = open_submenu_path.is_empty();
+        self.wait_for_menu_motion = open_submenu_path.is_empty().then_some([px, py]);
         self.open_context_menu = Some(OpenContextMenuState::from_indented_items(
             [px, py],
             target_node_id,
@@ -2289,7 +2289,16 @@ impl UniversalUiRuntime {
                 Mat4::IDENTITY.cols,
                 UiStencilState::default(),
             );
+            let (offset, extent) = lvl.scroll_extents(s);
+            // Layout uses xywh. GPU clip coordinates are left, top, right, bottom.
+            let [left, clip_y, clip_w, clip_h] = if extent > 0.0 { lvl.row_clip(s) } else { full_clip };
+            let menu_clip = [left, clip_y, left + clip_w, clip_y + clip_h];
             for (ii, (it, ir)) in lvl.items.iter().zip(&lvl.item_rects).enumerate() {
+                let top = ir[1].max(clip_y);
+                let bottom = (ir[1] + ir[3]).min(clip_y + clip_h);
+                if bottom <= top {
+                    continue;
+                }
                 if it.is_rule() {
                     let sep_inset_x = snap_dp_to_physical_px(m.margin_x - 1.6, s);
                     let sep_y = snap_dp_to_physical_px(
@@ -2310,7 +2319,7 @@ impl UniversalUiRuntime {
                         sep_rect,
                         [0.0; 4],
                         [36.0 / 255.0, 36.0 / 255.0, 36.0 / 255.0, 1.0],
-                        full_clip,
+                        menu_clip,
                         Mat4::IDENTITY.cols,
                         UiStencilState::default(),
                     );
@@ -2333,7 +2342,7 @@ impl UniversalUiRuntime {
                         hov_rect,
                         [3.0; 4],
                         [0.205, 0.205, 0.205, 1.0],
-                        full_clip,
+                        menu_clip,
                         Mat4::IDENTITY.cols,
                         UiStencilState::default(),
                     );
@@ -2379,7 +2388,7 @@ impl UniversalUiRuntime {
                             [bx, by, bsz, bsz],
                             [bsz * 0.5; 4],
                             box_col,
-                            full_clip,
+                            menu_clip,
                             Mat4::IDENTITY.cols,
                             UiStencilState::default(),
                         );
@@ -2394,7 +2403,7 @@ impl UniversalUiRuntime {
                                 dot_rect,
                                 [dot_rect[2] * 0.5; 4],
                                 [1.0, 1.0, 1.0, 1.0],
-                                full_clip,
+                                menu_clip,
                                 Mat4::IDENTITY.cols,
                                 UiStencilState::default(),
                             );
@@ -2405,7 +2414,7 @@ impl UniversalUiRuntime {
                             [bx, by, bsz, bsz],
                             [3.0; 4],
                             box_col,
-                            full_clip,
+                            menu_clip,
                             Mat4::IDENTITY.cols,
                             UiStencilState::default(),
                         );
@@ -2440,7 +2449,7 @@ impl UniversalUiRuntime {
                                 packet.vector_batches.push(UiVectorBatch {
                                     first_vertex: v_base,
                                     vertex_count: v_cnt,
-                                    clip_rect: full_clip,
+                                    clip_rect: menu_clip,
                                     material_name: None,
                                     material_params: [0.0; 8],
                                     blend_additive: false,
@@ -2489,7 +2498,7 @@ impl UniversalUiRuntime {
                             radii: [0.0; 4],
                             border_color: [0.0; 4],
                             params: [0.0, 1.0, 0.0, 0.0],
-                            clip_rect: full_clip,
+                            clip_rect: menu_clip,
                             transform: Mat4::IDENTITY.cols,
                         });
                         match packet.commands.last_mut() {
@@ -2523,7 +2532,7 @@ impl UniversalUiRuntime {
                         tcol,
                         m.font_size,
                         true,
-                        full_clip,
+                        menu_clip,
                     );
                 }
                 let lbl_laid = layout_rich_text(
@@ -2554,7 +2563,7 @@ impl UniversalUiRuntime {
                     &lbl_laid.glyphs,
                     label_x,
                     text_y,
-                    full_clip,
+                    menu_clip,
                     Mat4::IDENTITY.cols,
                     s,
                     UiStencilState::default(),
@@ -2575,7 +2584,7 @@ impl UniversalUiRuntime {
                             radii: [0.0; 4],
                             border_color: [0.0; 4],
                             params: [0.0, 1.0, 0.0, 0.0],
-                            clip_rect: full_clip,
+                            clip_rect: menu_clip,
                             transform: Mat4::IDENTITY.cols,
                         });
                         match packet.commands.last_mut() {
@@ -2606,7 +2615,7 @@ impl UniversalUiRuntime {
                             [224.0 / 255.0, 224.0 / 255.0, 224.0 / 255.0, 1.0],
                             m.font_size,
                             false,
-                            full_clip,
+                            menu_clip,
                         );
                     }
                 } else if let Some(ref sc) = it.shortcut {
@@ -2643,7 +2652,7 @@ impl UniversalUiRuntime {
                             &sc_laid.glyphs,
                             sc_x,
                             sc_y,
-                            full_clip,
+                            menu_clip,
                             Mat4::IDENTITY.cols,
                             s,
                             UiStencilState::default(),
@@ -2659,8 +2668,8 @@ impl UniversalUiRuntime {
                     id: mid.clone(),
                     tag: if it.separator { "MenuHeading" } else { "MenuItem" }.into(),
                     rect: *ir,
-                    hot_rect: *ir,
-                    clip_rect: full_clip,
+                    hot_rect: [ir[0], top, ir[2], bottom - top],
+                    clip_rect: menu_clip,
                     world_transform: Mat4::IDENTITY.cols,
                     pointer_events: actionable,
                     on_click: if actionable {
@@ -2684,6 +2693,24 @@ impl UniversalUiRuntime {
                     layout_rect: None,
                 };
                 self.push_synthesized_node(packet, minfo);
+            }
+            if extent > 0.0 && clip_h > 0.0 {
+                let size = (clip_h * clip_h / (clip_h + extent)).max(12.0).min(clip_h);
+                let thumb = snap_size_rect_dp([
+                    panel_rect[0] + panel_rect[2] - 6.0,
+                    clip_y + (clip_h - size) * offset / extent,
+                    3.0,
+                    size,
+                ], s);
+                Self::push_solid_sdf_quad(
+                    packet,
+                    thumb,
+                    [1.5; 4],
+                    [0.55, 0.55, 0.55, 0.75],
+                    menu_clip,
+                    Mat4::IDENTITY.cols,
+                    UiStencilState::default(),
+                );
             }
         }
     }
@@ -3055,6 +3082,27 @@ impl UniversalUiRuntime {
         if let Some(rest) = t.strip_prefix("__rh_key:") {
             let parts: Vec<&str> = rest.split(':').collect();
             let key = parts.first().copied().unwrap_or("");
+            // A host can retain the last payload after a pointer dismissal.
+            // A menu-only probe must fall through to the host without editing text.
+            if let Some(action) = key.strip_prefix("Menu.") {
+                let skip = || Some((false, String::new(), String::new()));
+                if self.open_context_menu.is_none() {
+                    return skip();
+                }
+                let action = action.to_ascii_lowercase();
+                match action.as_str() {
+                    "delete" | "active" => return Some((true, String::new(), String::new())),
+                    "up" | "down" | "left" | "right" | "home" | "end"
+                    | "enter" | "return" | "escape" | "esc" => {}
+                    _ => return skip(),
+                }
+                let rec = self.dispatch_key_with_origin(&action, InputOrigin::Human);
+                return Some((
+                    rec.accepted,
+                    String::new(),
+                    rec.matched_command.unwrap_or_default(),
+                ));
+            }
             let ctrl = parts
                 .get(1)
                 .is_some_and(|v| *v != "0" && !v.eq_ignore_ascii_case("false"));
