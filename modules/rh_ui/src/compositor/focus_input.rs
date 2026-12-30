@@ -40,6 +40,12 @@ impl UniversalUiRuntime {
                         menu.update_indented_hover(
                             x + w * 0.5, y + h * 0.5, self.env.viewport_w, self.env.viewport_h,
                             &mut self.menu_indents,
+                            wave1_widgets::menu_measurer(
+                                &mut self.atlas,
+                                &mut self.coverage_atlas,
+                                self.dpi_scale,
+                                self.time_s,
+                            ),
                         );
                         if let Some(child) = menu.levels.get_mut(depth) {
                             child.hovered_index = child.items.iter().position(|it| !it.disabled && !it.separator);

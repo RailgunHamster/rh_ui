@@ -851,29 +851,6 @@ impl OpenContextMenuState {
         }
     }
 
-    fn layout_level(
-        anchor_x: f32,
-        anchor_y: f32,
-        parent_rect: Option<[f32; 4]>,
-        items: Vec<ContextMenuItem>,
-        viewport_w: f32,
-        viewport_h: f32,
-        dpi_scale: f32,
-        rows: &[MenuIndent],
-    ) -> OpenContextMenuLevel {
-        Self::layout_level_with_measure(
-            anchor_x,
-            anchor_y,
-            parent_rect,
-            items,
-            viewport_w,
-            viewport_h,
-            dpi_scale,
-            rows,
-            &mut |s, sz| s.chars().count() as f32 * sz * 0.54,
-        )
-    }
-
     fn layout_level_with_measure<F>(
         anchor_x: f32,
         anchor_y: f32,
@@ -957,13 +934,14 @@ impl OpenContextMenuState {
             m.icon_size + m.h_sep - 0.4
         };
         let max_w = (viewport_w - 8.0).max(60.0);
-        let min_w = 160.0f32.min(max_w);
+        // Gutter, margins and measured content already give a minimum. A fixed
+        // width leaves a large empty hit target on short submenus.
         let raw_w = (m.popup_margin * 4.0
             + m.scrollbar_reserve
             + layout_gutter_w
             + body_max_w
             + accel_max_w)
-            .clamp(min_w, max_w);
+            .min(max_w);
         let raw_h = total_h.min((viewport_h - 16.0).max(40.0));
 
         let desired_x = if let Some(pr) = parent_rect {
@@ -1007,7 +985,14 @@ impl OpenContextMenuState {
     }
 
     pub fn update_hover(&mut self, px: f32, py: f32, viewport_w: f32, viewport_h: f32) {
-        self.update_indented_hover(px, py, viewport_w, viewport_h, &mut MenuIndents::default());
+        self.update_indented_hover(
+            px,
+            py,
+            viewport_w,
+            viewport_h,
+            &mut MenuIndents::default(),
+            |s, sz| s.chars().count() as f32 * sz * 0.54,
+        );
     }
 
     pub(crate) fn update_indented_hover(
@@ -1017,6 +1002,7 @@ impl OpenContextMenuState {
         viewport_w: f32,
         viewport_h: f32,
         indents: &mut MenuIndents,
+        mut measure_text: impl FnMut(&str, f32) -> f32,
     ) {
         let mut matched_level: Option<(usize, usize)> = None;
         for (li, lvl) in self.levels.iter().enumerate().rev() {
@@ -1037,13 +1023,22 @@ impl OpenContextMenuState {
             }
             return;
         };
+        // Don't shape text or rebuild an unchanged child on each mouse move.
+        if self.levels.len() == li + 2
+            && self.levels[li].hovered_index == Some(ii)
+            && indents.path.get(li) == Some(&ii)
+        {
+            // Returning to the parent must disarm the previous child action.
+            self.levels[li + 1].hovered_index = None;
+            return;
+        }
         self.levels[li].hovered_index = Some(ii);
         let item = self.levels[li].items[ii].clone();
         self.levels.truncate(li + 1);
         if !item.disabled && !item.separator && !item.submenu.is_empty() {
             let ir = self.levels[li].item_rects[ii];
             let pr = self.levels[li].rect;
-            let sub = Self::layout_level(
+            let sub = Self::layout_level_with_measure(
                 pr[0] + pr[2],
                 ir[1] - 4.0,
                 Some(pr),
@@ -1052,6 +1047,7 @@ impl OpenContextMenuState {
                 viewport_h,
                 self.dpi_scale,
                 indents.enter(li, ii),
+                &mut measure_text,
             );
             self.levels.push(sub);
         }

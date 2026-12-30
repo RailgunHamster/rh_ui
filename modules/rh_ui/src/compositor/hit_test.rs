@@ -157,6 +157,12 @@ impl UniversalUiRuntime {
                             self.env.viewport_w,
                             self.env.viewport_h,
                             &mut self.menu_indents,
+                            wave1_widgets::menu_measurer(
+                                &mut self.atlas,
+                                &mut self.coverage_atlas,
+                                self.dpi_scale,
+                                self.time_s,
+                            ),
                         );
                     }
                     self.invalidate_ui_state();
@@ -765,6 +771,12 @@ impl UniversalUiRuntime {
                     self.env.viewport_w,
                     self.env.viewport_h,
                     &mut self.menu_indents,
+                    wave1_widgets::menu_measurer(
+                        &mut self.atlas,
+                        &mut self.coverage_atlas,
+                        self.dpi_scale,
+                        self.time_s,
+                    ),
                 );
             }
         }

@@ -1938,6 +1938,64 @@ fn menu_check_and_radio_share_the_centred_icon_slot() {
 }
 
 #[test]
+fn submenu_width_matches_measured_layout_for_pointer_and_keyboard() {
+    let mut ui = UniversalUiRuntime::new(1320.0, 840.0);
+    for scale in [1.0, 1.25, 1.5, 2.0, 2.5] {
+        ui.dpi_scale = scale;
+        for label in ["WWWWWWWWWWWWWWWWWW", "iiiiiiiiiiiiiiiiiiiiiiii", "选择要打开的资源文件夹"] {
+            let mut layouts = Vec::new();
+            for mode in ["preopen", "hover", "keyboard"] {
+                let open = if mode == "preopen" { vec!["group"] } else { vec![] };
+                show_wire_menu(
+                    &mut ui,
+                    serde_json::json!({"x":1120,"y":180,"openSubmenuPath":open,"items":[
+                        {"id":"group","label":"More","submenu":[
+                            {"id":"actual","label":label,"shortcut":"Ctrl+Shift+I","command":"action"}
+                        ]}
+                    ]}),
+                );
+                if mode == "hover" {
+                    let [x, y, w, h] = ui.open_context_menu.as_ref().unwrap().levels[0].item_rects[0];
+                    ui.update_hover(x + w * 0.5, y + h * 0.5);
+                } else if mode == "keyboard" {
+                    for key in ["Down", "Right"] {
+                        assert!(ui.handle_text_input(&format!("__rh_key:Menu.{key}:0:0:0")).is_some());
+                    }
+                }
+                let menu = ui.open_context_menu.as_ref().unwrap();
+                assert_eq!(menu.levels.len(), 2);
+                let child = &menu.levels[1];
+                assert!(child.rect[0] < menu.levels[0].rect[0], "must flip at right edge");
+                let [x, y, w, h] = child.item_rects[0];
+                assert_eq!(menu.hit_test_item(x + w * 0.5, y + h * 0.5).unwrap().id, "actual");
+                layouts.push((child.rect, child.item_rects.clone()));
+            }
+            assert_eq!(layouts[0], layouts[1], "pointer at {scale}: {label}");
+            assert_eq!(layouts[0], layouts[2], "keyboard at {scale}: {label}");
+        }
+    }
+}
+
+#[test]
+fn compact_menu_fits_its_content_without_a_fixed_minimum() {
+    let mut ui = UniversalUiRuntime::new(900.0, 600.0);
+    for scale in [1.0, 1.25, 1.5, 2.0, 2.5] {
+        ui.dpi_scale = scale;
+        show_wire_menu(
+            &mut ui,
+            serde_json::json!({"x":50,"y":50,"items":[
+                {"id":"ok","label":"OK","command":"select"}
+            ]}),
+        );
+        let menu = ui.open_context_menu.as_ref().unwrap();
+        let [x, y, w, h] = menu.levels[0].item_rects[0];
+        assert!(w > 40.0 && w < 150.0, "short label measured {w} dp at {scale}");
+        assert_eq!(menu.hit_test_item(x + w - 1.0, y + h * 0.5).unwrap().id, "ok");
+        assert!(menu.hit_test_item(x + w + 1.0, y + h * 0.5).is_none());
+    }
+}
+
+#[test]
 fn submenu_indentation_moves_only_content_and_is_scoped_to_each_row() {
     let mut ui = UniversalUiRuntime::new(1600.0, 900.0);
     ui.register_dynamic_atlas_icon_rgba("marker", 8, 8, &[255; 256])
@@ -1987,4 +2045,34 @@ fn submenu_indentation_moves_only_content_and_is_scoped_to_each_row() {
             assert_eq!(widths[2], widths[0]);
         }
     }
+}
+
+#[test]
+fn submenu_hover_forgets_the_child_action_when_pointer_returns_to_parent() {
+    let mut ui = UniversalUiRuntime::new(900.0, 600.0);
+    show_wire_menu(
+        &mut ui,
+        serde_json::json!({"x":50,"y":50,"items":[
+            {"id":"more","label":"More","submenu":[
+                {"id":"remove","label":"Remove","command":"delete"}
+            ]},
+            {"id":"next","label":"Next","submenu":[
+                {"id":"edit","label":"Edit","command":"edit"}
+            ]}
+        ]}),
+    );
+    let hover = |ui: &mut UniversalUiRuntime, depth: usize, index: usize| {
+        let [x, y, w, h] = ui.open_context_menu.as_ref().unwrap().levels[depth].item_rects[index];
+        ui.update_hover(x + w * 0.5, y + h * 0.5);
+    };
+    hover(&mut ui, 0, 0);
+    hover(&mut ui, 1, 0);
+    assert_eq!(ui.open_context_menu.as_ref().unwrap().levels[1].hovered_index, Some(0));
+    hover(&mut ui, 0, 0);
+    assert_eq!(ui.open_context_menu.as_ref().unwrap().levels[1].hovered_index, None);
+    ui.handle_text_input("__rh_key:Menu.Enter:0:0:0");
+    assert!(ui.open_context_menu.is_some());
+    hover(&mut ui, 0, 1);
+    let menu = ui.open_context_menu.as_ref().unwrap();
+    assert_eq!(menu.levels[1].items[0].id, "edit");
 }

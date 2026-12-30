@@ -2,6 +2,36 @@
 
 use super::*;
 
+pub(super) fn menu_measurer<'a>(
+    atlas: &'a mut MsdfGlyphAtlas,
+    cov_atlas: &'a mut CoverageGlyphAtlas,
+    dpi_scale: f32,
+    time_s: f32,
+) -> impl FnMut(&str, f32) -> f32 + 'a {
+    move |text, font_size| {
+        let laid = layout_rich_text(
+            atlas,
+            cov_atlas,
+            text,
+            Some(4096.0),
+            [1.0; 4],
+            font_size,
+            1.28,
+            rh_text::FontFamilyKind::Ui,
+            400,
+            0.0,
+            0.0,
+            "left",
+            false,
+            dpi_scale,
+            true,
+            time_s,
+            None,
+        );
+        laid.width
+    }
+}
+
 /// Reuse equality only within one load, after World revalidation.
 pub(super) enum TemplateMatch {
     Unchanged,
@@ -206,28 +236,7 @@ impl UniversalUiRuntime {
             dpi_scale,
             &open_submenu_path,
             &mut self.menu_indents,
-            |text, font_size| {
-                let laid = layout_rich_text(
-                    atlas,
-                    cov_atlas,
-                    text,
-                    Some(4096.0),
-                    [1.0; 4],
-                    font_size,
-                    1.28,
-                    rh_text::FontFamilyKind::Ui,
-                    400,
-                    0.0,
-                    0.0,
-                    "left",
-                    false,
-                    dpi_scale,
-                    true,
-                    time_s,
-                    None,
-                );
-                laid.width
-            },
+            menu_measurer(atlas, cov_atlas, dpi_scale, time_s),
         ));
         self.invalidate_ui_state();
     }
