@@ -247,7 +247,6 @@ impl TextShapingEngine {
                     root,
                     &[
                         ("NotoColorEmoji", "NotoColorEmoji.ttf"),
-                        ("NotoSansSymbols", "NotoSansSymbols2-Regular.ttf"),
                         ("SystemCJK", "NotoSansCJK-Regular.ttc"),
                     ],
                 );
@@ -278,7 +277,10 @@ impl TextShapingEngine {
             }
             let _ = &mut load;
             #[cfg(target_os = "android")]
-            engine.install_android_script_fonts();
+            {
+                super::android_fonts::install(&mut engine);
+                engine.install_android_script_fonts();
+            }
             // Segoe UI Emoji exposes regional indicators but lacks many flag ligatures.
             // Leave user and system faces first when they have a complete color sequence.
             let _ = engine.add_font_bytes_styled(

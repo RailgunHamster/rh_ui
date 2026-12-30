@@ -2,6 +2,12 @@
 
 `shape_text_styled` 接收逻辑顺序的 UTF-8。段落先按双向级别排序，按字素、书写系统和字体组织连续文本，再用 Rustybuzz 排版。字形的 `cluster` 是原字符串的字节偏移。同一字素可有多个字形。需要指定段落方向时使用 `directional_runs`。断行先取 UAX #14 机会，再根据字素和标点禁则收紧。东南亚文字按簇保护，未提供词典断词。
 
+## Android 符号后备
+
+调用 `install_platform_fallbacks()` 时，首次使用的进程会按系统配置顺序读取 `/system/etc/font_fallback.xml`、`/system/etc/fonts.xml` 和 `/product/etc/fonts_customization.xml` 的常规符号字面。各目录也会探测常见的 Noto 符号文件名。系统拆分的多个符号子集可同时生效。单个配置上限为 1 MiB，新增的符号字面合计最多 12 个、16 MiB，其他窗口复用已加载的字体。缺失或无法解析的候选会被跳过。
+
+应用需要固定的图标字形时，先注册带许可的应用字体，再追加系统后备。验证覆盖时使用 `inspect_coverage`，因为排版得到的非零编号也可能是缺字替代符。
+
 ## 添加字体
 
 宿主可以用 `new_empty()` 建立确定的字体集合，通过 `register_font` 传入字体字节。需要系统后备字库时调用 `install_platform_fallbacks()`。桌面默认预设可以在启动前设置环境变量 `RH_TEXT_FONT_PACK` 指向下列格式的 UTF-8 JSON 文件。也可显式调用 `load_font_pack` 并检查返回值。

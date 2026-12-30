@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "android", test))]
+mod android_fonts;
 pub mod cjk_l10n;
 mod color;
 mod colr;
