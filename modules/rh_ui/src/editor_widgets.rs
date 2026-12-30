@@ -587,8 +587,10 @@ impl ContextMenuMetrics {
         let popup_margin = snap_dp_to_physical_px(9.6, s);
         let margin_x = snap_dp_to_physical_px(popup_margin * 2.0, s);
         let v_sep = snap_dp_to_physical_px(7.2, s);
-        let h_sep = snap_dp_to_physical_px(7.2, s);
-        let scrollbar_reserve = snap_dp_to_physical_px(14.8, s);
+        let h_sep = snap_dp_to_physical_px(7.0, s);
+        // Each side of the track has an independently snapped inset and padding.
+        let scrollbar_reserve =
+            2.0 * (snap_dp_to_physical_px(3.0, s) + snap_dp_to_physical_px(4.0, s));
         let icon_size = snap_dp_to_physical_px(16.0, s);
         let small_icon_size = snap_dp_to_physical_px(12.0, s);
         let font_size = 14.0;
@@ -866,7 +868,7 @@ impl OpenContextMenuState {
         F: FnMut(&str, f32) -> f32,
     {
         // Proportional Godot Modern PopupMenu geometry quantized to physical pixels at any DPI:
-        // Base logical metrics: margin = 9.6dp, v_sep = h_sep = 7.2dp, item_h = 16.0dp, sep = 2.0dp.
+        // Base logical metrics: margin = 9.6dp, v_sep = 7.2dp, h_sep = 7dp, icon = 16dp.
         let m = ContextMenuMetrics::for_dpi(dpi_scale);
         let s = m.dpi_scale;
 
@@ -916,22 +918,12 @@ impl OpenContextMenuState {
             item_heights.push(item_h);
         }
         let gutter_slot_w = m.icon_size + m.h_sep;
-        let gutter_w = if gutter_compact {
-            if has_icon_gutter || has_check_gutter {
-                gutter_slot_w
-            } else {
-                0.0
-            }
+        // Compact menus always reserve a single column for the check mark.
+        let layout_gutter_w = if gutter_compact {
+            gutter_slot_w
         } else {
             (if has_icon_gutter { gutter_slot_w } else { 0.0 })
                 + (if has_check_gutter { gutter_slot_w } else { 0.0 })
-        };
-        let layout_gutter_w = if gutter_w > 0.0 {
-            gutter_w
-        } else if (s - 1.5).abs() < 0.1 {
-            24.0
-        } else {
-            m.icon_size + m.h_sep - 0.4
         };
         let max_w = (viewport_w - 8.0).max(60.0);
         // Gutter, margins and measured content already give a minimum. A fixed
@@ -1880,6 +1872,21 @@ mod tests {
             separator: false,
             command: Some(format!("cmd.{id}")),
             submenu,
+        }
+    }
+
+    #[test]
+    fn context_menu_columns_round_each_scrollbar_inset_independently() {
+        for (scale, track, gap) in [
+            (1.0, 14.0, 7.0),
+            (1.25, 18.0, 9.0),
+            (1.5, 22.0, 11.0),
+            (2.0, 28.0, 14.0),
+            (2.5, 36.0, 18.0),
+        ] {
+            let m = ContextMenuMetrics::for_dpi(scale);
+            assert_eq!((m.scrollbar_reserve * scale).round(), track);
+            assert_eq!((m.h_sep * scale).round(), gap);
         }
     }
 

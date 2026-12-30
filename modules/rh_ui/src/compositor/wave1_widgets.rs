@@ -2,6 +2,29 @@
 
 use super::*;
 
+// Whole-pixel menu text accumulates advances in 26.6 fixed point. Whitespace
+// starts a fresh run, so rounding one word cannot shift the next column.
+fn menu_run_width_px(advances: impl Iterator<Item = (bool, f32)>) -> f32 {
+    let mut width = 0.0;
+    let mut run = 0.0_f32;
+    for (blank, advance_px) in advances {
+        if blank {
+            width += (run / 64.0).round();
+            run = 0.0;
+        }
+        run += (advance_px * 64.0).round();
+    }
+    width + (run / 64.0).round()
+}
+
+#[test]
+fn menu_width_preserves_fractional_advances_until_a_space() {
+    let measure = |pairs: &[(bool, f32)]| menu_run_width_px(pairs.iter().copied());
+    assert_eq!(measure(&[(false, 10.245), (false, 4.25)]), 15.0);
+    assert_eq!(measure(&[(false, 10.3), (true, 4.3)]), 14.0);
+    assert_eq!(measure(&[(false, 10.7), (true, 4.3), (false, 4.3)]), 20.0);
+}
+
 pub(super) fn menu_measurer<'a>(
     atlas: &'a mut MsdfGlyphAtlas,
     cov_atlas: &'a mut CoverageGlyphAtlas,
@@ -9,6 +32,25 @@ pub(super) fn menu_measurer<'a>(
     time_s: f32,
 ) -> impl FnMut(&str, f32) -> f32 + 'a {
     move |text, font_size| {
+        let scale = crate::style::normalize_dpi_scale(dpi_scale);
+        let px = font_size * scale;
+        // Keep subpixel, rich, wrapped and fallback text on the full layout path.
+        if px > 20.0 && !text.contains(['[', '<', '\n', '\r', '\t']) {
+            let shaped = atlas.engine.shape_text(text, font_size);
+            if !shaped.glyphs.is_empty()
+                && shaped.missing_glyph_count == 0
+                && shaped.fallback_glyph_count == 0
+                && shaped.total_advance_x < 4096.0
+            {
+                return menu_run_width_px(shaped.glyphs.iter().map(|glyph| {
+                    let blank = text
+                        .get(glyph.cluster as usize..)
+                        .and_then(|tail| tail.chars().next())
+                        .is_some_and(char::is_whitespace);
+                    (blank, glyph.x_advance * scale)
+                })) / scale;
+            }
+        }
         let laid = layout_rich_text(
             atlas,
             cov_atlas,
